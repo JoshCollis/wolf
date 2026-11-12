@@ -1,6 +1,12 @@
 ARG BASE_IMAGE=ghcr.io/games-on-whales/gstreamer:1.26.7
 ########################################################
-FROM $BASE_IMAGE AS wolf-builder
+FROM $BASE_IMAGE AS wolf-build-env
+
+# Override together with BASE_IMAGE for the optional SDR Main10 build.
+ARG GST_WAYLAND_COMMIT=016b4fc
+ARG BUILD_JOBS=4
+ARG CCACHE_ID=wolf
+ENV CARGO_BUILD_JOBS=$BUILD_JOBS
 
 RUN dnf install -y \
     curl \
@@ -42,18 +48,19 @@ RUN <<_GST_WAYLAND_DISPLAY
 
     git clone https://github.com/games-on-whales/gst-wayland-display
     cd gst-wayland-display
-    git checkout 016b4fc
+    git checkout "$GST_WAYLAND_COMMIT"
     # Pinned because it can cause issues when RUST_VERSION isn't the absolute latest
     cargo install cargo-c@0.10.23 --locked
-    cargo cinstall --features="cuda" --prefix=/usr/local/lib/x86_64-linux-gnu/ --libdir=/usr/local/lib/x86_64-linux-gnu/gstreamer-1.0
+    cargo cinstall --locked -p gst-plugin-wayland-display --features="cuda" --prefix=/usr/local/lib/x86_64-linux-gnu/ --libdir=/usr/local/lib/x86_64-linux-gnu/gstreamer-1.0
 _GST_WAYLAND_DISPLAY
 
+FROM wolf-build-env AS wolf-builder
 COPY . /wolf/
 WORKDIR /wolf
 
 ENV CCACHE_DIR=/cache/ccache
 ENV CMAKE_BUILD_DIR=/cache/cmake-build
-RUN --mount=type=cache,target=/cache/ccache \
+RUN --mount=type=cache,id=${CCACHE_ID},target=/cache/ccache \
     cmake -B$CMAKE_BUILD_DIR \
     -DCMAKE_BUILD_TYPE=RelWithDebInfo \
     -DCMAKE_CXX_STANDARD=20 \
@@ -64,8 +71,8 @@ RUN --mount=type=cache,target=/cache/ccache \
     -DBUILD_FAKE_UDEV_CLI=ON \
     -DBUILD_TESTING=OFF \
     -G Ninja && \
-    ninja -C $CMAKE_BUILD_DIR wolf && \
-    ninja -C $CMAKE_BUILD_DIR fake-udev && \
+    ninja -j "$BUILD_JOBS" -C $CMAKE_BUILD_DIR wolf && \
+    ninja -j "$BUILD_JOBS" -C $CMAKE_BUILD_DIR fake-udev && \
     # We have to copy out the built executables because this will only be available inside the buildkit cache
     cp $CMAKE_BUILD_DIR/src/moonlight-server/wolf /wolf/wolf && \
     cp $CMAKE_BUILD_DIR/src/fake-udev/fake-udev /wolf/fake-udev

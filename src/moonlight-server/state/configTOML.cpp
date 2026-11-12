@@ -7,6 +7,7 @@
 #include <range/v3/view.hpp>
 #include <rfl/toml.hpp>
 #include <state/config.hpp>
+#include <state/sdr10.hpp>
 
 namespace state {
 
@@ -136,7 +137,8 @@ parse_apps(const std::vector<BaseApp> &apps,
            const std::string &av1_video_params,
            const BaseAppAudioOverride &default_audio_settings,
            SessionsAtoms running_sessions,
-           const std::shared_ptr<events::EventBusType> &ev_bus) {
+           const std::shared_ptr<events::EventBusType> &ev_bus,
+           const std::optional<Sdr10Pipeline> &sdr10) {
 
   auto parsed_apps =
       apps |                                             //
@@ -152,6 +154,9 @@ parse_apps(const std::vector<BaseApp> &apps,
         }
         auto app_video_settings = app.video.value_or(default_video_settings);
         auto app_audio_settings = app.audio.value_or(default_audio_settings);
+        // Custom video paths and external compositors have not passed our probe.
+        bool use_sdr10 = sdr10 && !app.video && app.start_virtual_compositor.value_or(true) &&
+                         app_render_node == default_gst_render_node;
 
         auto h264_gst_pipeline = fmt::format(
             "{} !\n{} !\n{} !\n{}", //
@@ -190,10 +195,17 @@ parse_apps(const std::vector<BaseApp> &apps,
                                  .id = generate_app_id(app),
                                  .support_hdr = false,
                                  .icon_png_path = app.icon_png_path},
-                        .video_producer_buffer_caps = default_video_settings.producer_buffer_caps.value(),
+                        .video_producer_buffer_caps = use_sdr10 ? sdr10->producer_caps
+                                                                : default_video_settings.producer_buffer_caps.value(),
                         .h264_gst_pipeline = h264_gst_pipeline,
                         .hevc_gst_pipeline = hevc_gst_pipeline,
                         .av1_gst_pipeline = av1_gst_pipeline,
+                        .hevc_sdr10_gst_pipeline = use_sdr10 ? fmt::format("{} ! {} ! {} ! {}",
+                                                                           default_video_settings.source.value(),
+                                                                           SDR10_VIDEO_PARAMS,
+                                                                           sdr10->encoder,
+                                                                           default_video_settings.sink.value())
+                                                             : "",
                         .render_node = app_render_node,
 
                         .opus_gst_pipeline = opus_gst_pipeline,
@@ -377,6 +389,19 @@ Config load_or_default(const std::string &source,
 
   auto clients_atom = std::make_shared<immer::atom<PairedClientList>>(paired_clients);
 
+  std::optional<Sdr10Pipeline> sdr10;
+  if (utils::get_env("WOLF_SDR_10BIT", "FALSE") == std::string("TRUE")) {
+    if (use_zero_copy && encoder_type(*h264_encoder) == VAAPI && hevc_encoder && hevc_encoder->plugin_name == "va" &&
+        !hevc_encoder->check_elements.empty() && (vendor == GPU_VENDOR::AMD || vendor == GPU_VENDOR::INTEL)) {
+      sdr10 = probe_sdr10(default_gst_render_node,
+                          hevc_encoder->check_elements.front(),
+                          hevc_encoder->encoder_pipeline,
+                          default_gst_video_settings.default_source);
+    } else {
+      logs::log(logs::warning, "[SDR10] Requires the zero-copy VA HEVC pipeline; keeping 8-bit capabilities");
+    }
+  }
+
   /* Get profiles, for each app defined will merge with default settings */
   auto profiles = cfg.profiles | //
                   ranges::views::transform([&](const Profile &profile) {
@@ -393,7 +418,8 @@ Config load_or_default(const std::string &source,
                                                               av1_video_params,
                                                               default_base_audio,
                                                               running_sessions,
-                                                              ev_bus)};
+                                                              ev_bus,
+                                                              sdr10)};
                   }) |
                   ranges::to<ProfilesList>();
   auto profiles_atom = std::make_shared<immer::atom<ProfilesList>>(profiles);

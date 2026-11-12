@@ -12,6 +12,7 @@
 #include <moonlight/control.hpp>
 #include <moonlight/protocol.hpp>
 #include <platforms/hw.hpp>
+#include <range/v3/algorithm/any_of.hpp>
 #include <range/v3/view.hpp>
 #include <rest/helpers.hpp>
 #include <rest/rest.hpp>
@@ -66,6 +67,13 @@ void serverinfo(const std::shared_ptr<typename SimpleWeb::Server<T>::Response> &
 
   auto local_ip = get_host_ip<T>(request, state);
 
+  // Main10 is a codec capability, not an active HDR state. Only advertise a
+  // path that survived the source/encoder/SPS probe and is still in an app.
+  bool support_sdr10 = cfg->profiles && ranges::any_of(*cfg->profiles->load(), [](const auto &profile) {
+                         return ranges::any_of(*profile->apps->load(),
+                                               [](const auto &app) { return !app->hevc_sdr10_gst_pipeline.empty(); });
+                       });
+
   auto xml = moonlight::serverinfo(is_busy,
                                    app_id,
                                    get_port(state::HTTPS_PORT),
@@ -77,7 +85,8 @@ void serverinfo(const std::shared_ptr<typename SimpleWeb::Server<T>::Response> &
                                    host->display_modes,
                                    is_https,
                                    cfg->support_hevc,
-                                   cfg->support_av1);
+                                   cfg->support_av1,
+                                   support_sdr10);
 
   send_xml<T>(response, SimpleWeb::StatusCode::success_ok, xml);
 }

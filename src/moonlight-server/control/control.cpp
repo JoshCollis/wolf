@@ -174,6 +174,9 @@ void run_control(int port,
           connected_clients.update([peer = event.peer, client_session](const enet_clients_map &m) {
             return m.set(peer, client_session.value());
           });
+          if (!client_session->app->hevc_sdr10_gst_pipeline.empty()) {
+            encrypt_and_send(hdr_mode_off_packet(), client_session->aes_key, {to_shared_ptr(event.peer)});
+          }
           event_bus->fire_event(
               immer::box<ResumeStreamEvent>(ResumeStreamEvent{.session_id = client_session->session_id}));
           break;

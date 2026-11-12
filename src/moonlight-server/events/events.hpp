@@ -69,6 +69,9 @@ struct App {
   std::string hevc_gst_pipeline;
   std::string av1_gst_pipeline;
 
+  // Populated only after the opt-in source/encoder/SPS probe succeeds. Not HDR.
+  std::string hevc_sdr10_gst_pipeline;
+
   std::string render_node;
 
   std::string opus_gst_pipeline;
@@ -109,6 +112,7 @@ struct Lobby {
   std::optional<std::vector<short>> pin;
 
   const bool stop_when_everyone_leaves;
+  std::string video_producer_buffer_caps;
   /**
    * The app that is currently running in the lobby
    */

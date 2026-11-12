@@ -5,9 +5,12 @@ using Catch::Matchers::Equals;
 
 #include <boost/beast/_experimental/test/stream.hpp>
 #include <crypto/crypto.hpp>
+#include <moonlight/control.hpp>
+#include <moonlight/protocol.hpp>
 #include <rtsp/net.hpp>
 #include <rtsp/parser.hpp>
 #include <state/data-structures.hpp>
+#include <state/sdr10.hpp>
 #include <string>
 using namespace std::string_literals;
 using namespace state;
@@ -265,6 +268,92 @@ state::SessionsAtoms test_init_state() {
                                    .control_stream_port = 1236};
   return std::make_shared<immer::atom<immer::vector<events::StreamSession>>>(
       immer::vector<events::StreamSession>{session});
+}
+
+TEST_CASE("SDR Main10 negotiation preserves SDR and 8-bit fallback", "[RTSP][SDR10]") {
+  boost::asio::io_context ioc;
+  auto sessions = test_init_state();
+  auto session = sessions->load()->at(0);
+  session.app->h264_gst_pipeline = "h264-8bit";
+  session.app->hevc_gst_pipeline = "hevc-8bit";
+  session.app->hevc_sdr10_gst_pipeline = "hevc-sdr-main10";
+  auto server = tcp_server(ioc, 8080, sessions);
+  std::optional<events::VideoSession> video;
+  int audio_events = 0;
+  auto video_handler = session.event_bus->register_handler<immer::box<events::VideoSession>>(
+      [&](const immer::box<events::VideoSession> &ev) { video = *ev; });
+  auto audio_handler = session.event_bus->register_handler<immer::box<events::AudioSession>>(
+      [&](const immer::box<events::AudioSession> &) { ++audio_events; });
+
+  int codec = 1;
+  int depth = 1;
+  int csc = 2; // BT.709, limited range
+  int expected_status = 200;
+  std::string expected_pipeline = "hevc-sdr-main10";
+  SECTION("Main10 is a codec capability, HDR stays off") {
+    auto info = moonlight::serverinfo(false, 0, 0, 0, "uuid", "Wolf", "", "", {}, 1, true, false, true);
+    REQUIRE(info.get<int>("root.ServerCodecModeSupport") == (0x1 | 0x100 | 0x200));
+    REQUIRE_FALSE(session.app->base.support_hdr);
+    auto off = moonlight::control::hdr_mode_off_packet();
+    REQUIRE(off.size() == 31);
+    REQUIRE(static_cast<unsigned char>(off[0]) == 0x0e);
+    REQUIRE(static_cast<unsigned char>(off[1]) == 0x01);
+    REQUIRE(static_cast<unsigned char>(off[2]) == 27);
+    REQUIRE(off.substr(4) == std::string(27, '\0'));
+#ifdef WOLF_HAS_CODECPARSERS
+    // VPS/SPS from the CPU Main10 encoder smoke: limited BT.709/sRGB, not PQ.
+    auto headers = crypto::hex_to_str(
+        "0000000140010c01ffff02200000030090000003000003003fba0240"
+        "0000000142010102200000030090000003000003003fa01020204d96e92930bffc00040005a808680820000003002000000303c1",
+        true);
+    REQUIRE(state::is_sdr10_bitstream(headers));
+    REQUIRE_FALSE(state::is_sdr10_bitstream("not HEVC"));
+#endif
+  }
+  SECTION("8-bit HEVC remains 8-bit even in an opted-in app") {
+    depth = 0;
+    expected_pipeline = "hevc-8bit";
+  }
+  SECTION("No probed pipeline means no Main10") {
+    session.app->hevc_sdr10_gst_pipeline.clear();
+    auto info = moonlight::serverinfo(false, 0, 0, 0, "uuid", "Wolf", "", "", {}, 1, true, false);
+    REQUIRE(info.get<int>("root.ServerCodecModeSupport") == (0x1 | 0x100));
+    expected_status = 406;
+  }
+  SECTION("H264 cannot request Main10") {
+    codec = 0;
+    expected_status = 406;
+  }
+  SECTION("Full range is not silently substituted") {
+    csc = 3;
+    expected_status = 406;
+  }
+  auto client = tcp_tester::create_client(ioc, 8080, sessions);
+  auto request = fmt::format("ANNOUNCE rtsp://00.11.22.33.44:48010 RTSP/1.0\r\nCSeq: 6\r\n\r\n"
+                             "a=x-nv-video[0].clientViewportWd:1920\n"
+                             "a=x-nv-video[0].clientViewportHt:1080\n"
+                             "a=x-nv-video[0].maxFPS:60\n"
+                             "a=x-nv-vqos[0].bitStreamFormat:{}\n"
+                             "a=x-nv-video[0].dynamicRangeMode:{}\n"
+                             "a=x-nv-video[0].encoderCscMode:{}\n",
+                             codec,
+                             depth,
+                             csc);
+  client->run(request, [&](auto response) {
+    REQUIRE(response);
+    REQUIRE(response->response.status_code == expected_status);
+    REQUIRE(response->seq_number == 6);
+  });
+  if (expected_status == 200) {
+    REQUIRE(video);
+    REQUIRE(video->gst_pipeline == expected_pipeline);
+    REQUIRE(video->color_space == events::ColorSpace::BT709);
+    REQUIRE(video->color_range == events::ColorRange::MPEG);
+    REQUIRE(audio_events == 1);
+  } else {
+    REQUIRE_FALSE(video);
+    REQUIRE(audio_events == 0);
+  }
 }
 
 TEST_CASE("Commands (Payload matching)", "[RTSP]") {

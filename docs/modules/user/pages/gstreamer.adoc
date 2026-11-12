@@ -1,5 +1,60 @@
 = Gstreamer
 
+== Experimental VA HEVC 10-bit SDR
+
+Off by default. Build the optional dependencies locally (no guest-app image changes):
+
+[source,bash]
+----
+export TMPDIR=/home/josh/.hermes/cache/scratch
+docker build -f docker/sdr10-deps.Dockerfile -t wolf-sdr10-deps:1.28.9 .
+docker build -f docker/wolf.Dockerfile -t wolf-sdr10:local \
+  --build-arg BASE_IMAGE=wolf-sdr10-deps:1.28.9 \
+  --build-arg GST_WAYLAND_COMMIT=0121934ed54424aeaad19add818992058f993606 \
+  --build-arg CCACHE_ID=wolf-sdr10 --build-arg BUILD_JOBS=2 .
+----
+
+This pins GStreamer 1.28.9 (`3ced45da`), gst-wayland-display PR37's merge
+(`0121934`), its locked Rust dependencies/Smithay revision and Wolf's existing
+Rust 1.96.0 toolchain. Only upstream's `gstreamer-va-hevc-color.patch` is applied:
+1.28.9 still omits VA HEVC colour VUI and incorrectly signals Main10's profile.
+No Vulkan encoder or HDR patch chain is used. The compositor's unified build
+requires GStreamer Vulkan >=1.28, Vulkan headers and Wayland >=1.23 even for VA.
+Normal Docker/CI dependency pins are unchanged; this is an optional build.
+
+Set `WOLF_SDR_10BIT=TRUE` in the Wolf container, retaining `WOLF_USE_ZERO_COPY=TRUE`
+and the default VA H.264/HEVC settings. At startup Wolf encodes one compositor
+frame (1280x720) and checks its actual HEVC SPS for Main10, 4:2:0, limited range,
+BT.709 primaries/matrix and sRGB transfer. Failure leaves 8-bit capabilities;
+hardware model IDs alone never enable Main10. Custom app video overrides and
+external compositors are excluded. API-created/modified apps must be reloaded
+from config to acquire the probed path. P010 sessions require matching lobby
+producer caps; incompatible lobby joins are rejected.
+
+In Moonlight Qt, select HEVC and enable its *HDR preference* to allow Main10
+negotiation. This is *not HDR*: Wolf keeps `IsHdrSupported=0`, sends HDR mode OFF,
+and sends no PQ/BT.2020 or HDR mastering metadata. Requests must use BT.709
+limited range (`encoderCscMode=2`), even dimensions and 4:2:0; unsupported
+combinations receive RTSP 406, not an 8-bit stream disguised as Main10.
+If the Qt renderer requests another range/matrix, launch it with
+`COLOR_SPACE_OVERRIDE=1 COLOR_RANGE_OVERRIDE=0` in its environment.
+Turn the client HDR preference off to request the normal 8-bit encoder.
+
+The upstream P010 shader preserves desktop sRGB code values, applying the BT.709
+matrix at 10-bit precision. Wolf corrects its transfer tag to sRGB (HEVC VUI
+primaries/transfer/matrix `1/13/1`, limited range), rather than claiming a
+BT.709 transfer conversion it did not perform. There is no HDR colour management.
+The SDR compositor still renders to 8-bit RGBA, and applications may already
+have quantized their content: Main10 can avoid additional RGB-to-YUV rounding,
+but cannot restore lost source precision or guarantee removal of banding.
+
+Client-source basis: Moonlight Qt `67dbfddb` selects 10-bit via its HDR
+preference, but renders using the host's active HDR state and decoded colour
+metadata; moonlight-common-c `d5b38a3a` initializes that state OFF. Actual AMD
+VA/Vulkan modifier interoperability, interpipe/lobby playback, output colour
+handling and "HEVC 10-bit SDR" on a real Moonlight client remain acceptance
+gates, not results established by CPU tests.
+
 == CLI interface
 
 To list the installed plugins use:

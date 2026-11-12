@@ -169,9 +169,33 @@ announce(const RTSP_PACKET &req, const events::StreamSession &session) {
               | views::transform(parse_arg_line)               // turns an arg line into a pair
               | to<std::map<std::string, std::optional<int>>>; // to map
 
-  bool video_format_hevc = args["x-nv-vqos[0].bitStreamFormat"].value_or(0) == 1;
-  bool video_format_av1 = args["x-nv-vqos[0].bitStreamFormat"].value_or(0) == 2;
+  if ((args.contains("x-nv-vqos[0].bitStreamFormat") && !args["x-nv-vqos[0].bitStreamFormat"]) ||
+      (args.contains("x-nv-video[0].dynamicRangeMode") && !args["x-nv-video[0].dynamicRangeMode"])) {
+    return error_msg(406, "Invalid video format", req.seq_number);
+  }
+  auto bitstream_format = args["x-nv-vqos[0].bitStreamFormat"].value_or(0);
+  auto dynamic_range = args["x-nv-video[0].dynamicRangeMode"].value_or(0);
+  bool video_format_hevc = bitstream_format == 1;
+  bool video_format_av1 = bitstream_format == 2;
   auto csc = args["x-nv-video[0].encoderCscMode"].value_or(0);
+  if (bitstream_format < 0 || bitstream_format > 2 || dynamic_range < 0 || dynamic_range > 1 ||
+      args["x-ss-video[0].chromaSamplingType"].value_or(0) != 0) {
+    return error_msg(406, "Unsupported video format", req.seq_number);
+  }
+  // Moonlight's HDR preference allows Main10 negotiation. The output stays SDR;
+  // this field selects bit depth, never PQ, HDR metadata or active HDR mode.
+  if (dynamic_range == 1 && (!video_format_hevc || session.app->hevc_sdr10_gst_pipeline.empty() || csc != 2 ||
+                             args["x-nv-video[0].clientViewportWd"].value_or(0) <= 0 ||
+                             args["x-nv-video[0].clientViewportHt"].value_or(0) <= 0 ||
+                             args["x-nv-video[0].clientViewportWd"].value_or(0) % 2 != 0 ||
+                             args["x-nv-video[0].clientViewportHt"].value_or(0) % 2 != 0)) {
+    logs::log(logs::warning, "[RTSP] Unsupported Main10 request (only opt-in HEVC SDR, BT.709 limited range)");
+    return error_msg(406, "Not Acceptable", req.seq_number);
+  }
+  if ((video_format_hevc && session.app->hevc_gst_pipeline.empty()) ||
+      (video_format_av1 && session.app->av1_gst_pipeline.empty())) {
+    return error_msg(406, "Video codec unavailable", req.seq_number);
+  }
 
   // Video session
   moonlight::DisplayMode display = {.width = args["x-nv-video[0].clientViewportWd"].value(),
@@ -186,7 +210,7 @@ announce(const RTSP_PACKET &req, const events::StreamSession &session) {
     gst_pipeline = session.app->av1_gst_pipeline;
   } else if (video_format_hevc) {
     logs::log(logs::debug, "[RTSP] Moonlight requested video format HEVC");
-    gst_pipeline = session.app->hevc_gst_pipeline;
+    gst_pipeline = dynamic_range == 1 ? session.app->hevc_sdr10_gst_pipeline : session.app->hevc_gst_pipeline;
   } else {
     logs::log(logs::debug, "[RTSP] Moonlight requested video format H264");
     gst_pipeline = session.app->h264_gst_pipeline;

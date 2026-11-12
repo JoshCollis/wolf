@@ -84,6 +84,7 @@ setup_lobbies_handlers(const immer::box<state::AppState> &app_state,
                           .multi_user = lobby_settings->multi_user,
                           .pin = lobby_settings->pin,
                           .stop_when_everyone_leaves = lobby_settings->stop_when_everyone_leaves,
+                          .video_producer_buffer_caps = lobby_settings->video_settings.video_producer_buffer_caps,
                           .runner = lobby_settings->runner});
         app_state->lobbies->update(
             [lobby](const immer::vector<events::Lobby> &lobbies) { return lobbies.push_back(*lobby); });
@@ -198,6 +199,12 @@ setup_lobbies_handlers(const immer::box<state::AppState> &app_state,
           return;
         }
         logs::log(logs::info, "[LOBBY] Session {} joining lobby {}", session->session_id, lobby->id);
+
+        if (!session->app->hevc_sdr10_gst_pipeline.empty() &&
+            session->app->video_producer_buffer_caps != lobby->video_producer_buffer_caps) {
+          join_lobby_event->error_message.get()->set_value("SDR Main10 requires a matching P010 lobby producer");
+          return;
+        }
 
         if (!lobby->multi_user && lobby->connected_sessions->load()->size() >= 1) {
           logs::log(logs::error, "[LOBBY] Lobby {} is full", lobby->id);

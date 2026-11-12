@@ -318,6 +318,15 @@ struct ControlTerminatePacket {
   std::uint32_t reason = TERMINATE_REASON_GRACEFULL;
 };
 
+inline std::string hdr_mode_off_packet() {
+  // Sunshine-compatible HDR state: enable byte followed by 26 metadata bytes.
+  // Zero metadata is intentional; Wolf is sending SDR, not a fake PQ stream.
+  ControlPacket header{.type = pkts::HDR_MODE, .length = boost::endian::native_to_little<std::uint16_t>(27)};
+  std::string packet(reinterpret_cast<const char *>(&header), sizeof(header));
+  packet.append(27, '\0');
+  return packet;
+}
+
 struct ControlRumblePacket {
   ControlPacket header;
 

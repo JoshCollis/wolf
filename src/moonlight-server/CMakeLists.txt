@@ -2,6 +2,11 @@ add_library(wolf_runner)
 add_library(wolf::runner ALIAS wolf_runner)
 
 find_package(PkgConfig)
+pkg_check_modules(GST_CODECPARSERS QUIET IMPORTED_TARGET gstreamer-codecparsers-1.0)
+if (GST_CODECPARSERS_FOUND)
+    target_link_libraries(wolf_runner PRIVATE PkgConfig::GST_CODECPARSERS)
+    target_compile_definitions(wolf_runner PUBLIC WOLF_HAS_CODECPARSERS)
+endif ()
 
 ##############################
 # External deps via GIT
