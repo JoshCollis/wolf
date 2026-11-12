@@ -46,6 +46,35 @@ bool is_sdr10_bitstream(std::string_view annex_b) {
   return false;
 }
 
+bool sdr10_probe_samples(GstElement *sink) {
+  if (!sink || !GST_IS_APP_SINK(sink)) {
+    return false;
+  }
+  const auto deadline = gst_util_get_timestamp() + 5 * GST_SECOND;
+  bool valid_sps = false;
+  for (unsigned frame = 0; frame < SDR10_PROBE_FRAMES; ++frame) {
+    const auto now = gst_util_get_timestamp();
+    auto sample = gst_app_sink_try_pull_sample(GST_APP_SINK(sink), deadline > now ? deadline - now : 0);
+    if (!sample) {
+      return false;
+    }
+    auto buffer = gst_sample_get_buffer(sample);
+    GstMapInfo map{};
+    if (!buffer || !gst_buffer_map(buffer, &map, GST_MAP_READ)) {
+      gst_sample_unref(sample);
+      return false;
+    }
+    valid_sps |= is_sdr10_bitstream({reinterpret_cast<const char *>(map.data), map.size});
+    const bool nonempty = map.size > 0;
+    gst_buffer_unmap(buffer, &map);
+    gst_sample_unref(sample);
+    if (!nonempty) {
+      return false;
+    }
+  }
+  return valid_sps;
+}
+
 std::string sdr10_probe_consumer(const std::string &source, const std::string &encoder) {
   // Encoder templates can already end in shorthand caps; adjacent shorthand
   // capsfilters are not valid gst_parse_launch grammar.
@@ -93,10 +122,11 @@ std::optional<Sdr10Pipeline> probe_sdr10(const std::string &render_node,
     return std::nullopt;
   }
   auto producer_text = fmt::format(
-      "waylanddisplaysrc name=sdr10_source render-node=\"{}\" hdr=false dynamic-hdr=false num-buffers=1 ! "
+      "waylanddisplaysrc name=sdr10_source render-node=\"{}\" hdr=false dynamic-hdr=false num-buffers={} ! "
       "{},width=1280,height=720,framerate=30/1 ! "
       "interpipesink name=wolf_sdr10_probe_video sync=true async=false max-buffers=1",
       render_node,
+      SDR10_PROBE_FRAMES,
       caps);
   GError *error = nullptr;
   gst_element_ptr producer(gst_parse_launch(producer_text.c_str(), &error), gst_object_unref);
@@ -121,15 +151,7 @@ std::optional<Sdr10Pipeline> probe_sdr10(const std::string &render_node,
   bool valid = false;
   if (gst_element_set_state(pipeline.get(), GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE &&
       gst_element_set_state(producer.get(), GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE) {
-    if (auto sample = gst_app_sink_try_pull_sample(GST_APP_SINK(sink.get()), 5 * GST_SECOND)) {
-      auto buffer = gst_sample_get_buffer(sample);
-      GstMapInfo map{};
-      if (buffer && gst_buffer_map(buffer, &map, GST_MAP_READ)) {
-        valid = is_sdr10_bitstream({reinterpret_cast<const char *>(map.data), map.size});
-        gst_buffer_unmap(buffer, &map);
-      }
-      gst_sample_unref(sample);
-    }
+    valid = sdr10_probe_samples(sink.get());
   }
   // Remember the actual working modifier, not just a template's P010 claim.
   if (valid) {
@@ -153,7 +175,11 @@ std::optional<Sdr10Pipeline> probe_sdr10(const std::string &render_node,
     logs::log(logs::warning, "[SDR10] Source/VA Main10/SDR VUI probe failed; keeping 8-bit capabilities");
     return std::nullopt;
   }
-  logs::log(logs::info, "[SDR10] Verified VA Main10 SDR pipeline on {} ({})", render_node, caps);
+  logs::log(logs::info,
+            "[SDR10] Verified {} encoded outputs and SDR SPS on {} ({})",
+            SDR10_PROBE_FRAMES,
+            render_node,
+            caps);
   return Sdr10Pipeline{.producer_caps = caps, .encoder = encoder};
 }
 

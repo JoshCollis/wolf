@@ -5,6 +5,7 @@ using Catch::Matchers::Equals;
 
 #include <boost/beast/_experimental/test/stream.hpp>
 #include <crypto/crypto.hpp>
+#include <gst/app/gstappsrc.h>
 #include <moonlight/control.hpp>
 #include <moonlight/protocol.hpp>
 #include <rtsp/net.hpp>
@@ -323,6 +324,9 @@ TEST_CASE("SDR Main10 negotiation preserves SDR and 8-bit fallback", "[RTSP][SDR
         "vah265enc aud=false b-frames=0 ref-frames=1 num-slices=1 bitrate=5000 cpb-size=167 min-qp=20 "
         "key-int-max=1024 rate-control=cbr target-usage=6 ! h265parse ! "
         "video/x-h265, profile=main-10, stream-format=byte-stream");
+    REQUIRE(pipeline.starts_with(
+        "fakesrc ! dmabufisolate ! capssetter caps=\"video/x-raw,colorimetry=2:3:7:1\" ! vapostproc ! "
+        "video/x-raw(memory:VAMemory),format=P010_10LE,colorimetry=2:3:7:1 ! vah265enc"));
     auto context = gst_parse_context_new();
     GError *error = nullptr;
     auto parsed = gst_parse_launch_full(pipeline.c_str(), context, GST_PARSE_FLAG_NONE, &error);
@@ -334,14 +338,16 @@ TEST_CASE("SDR Main10 negotiation preserves SDR and 8-bit fallback", "[RTSP][SDR
     REQUIRE(gst_iterator_next(consumers, &consumer) == GST_ITERATOR_DONE);
     g_value_unset(&consumer);
     gst_iterator_free(consumers);
-    // Without a GPU the VA factory is absent. It must be the ONLY missing
-    // element, never a bogus "video" element or /x-h265 URI from bad grammar.
+    // Without a GPU the VA factories may be absent. They must be the ONLY
+    // missing elements, never "video" or /x-h265 URI from bad grammar.
     auto missing = gst_parse_context_get_missing_elements(context);
     if (error) {
       REQUIRE(error->code == GST_PARSE_ERROR_NO_SUCH_ELEMENT);
       REQUIRE(missing);
-      REQUIRE(g_strv_length(missing) == 1);
-      REQUIRE(std::string(missing[0]) == "vah265enc");
+      REQUIRE(g_strv_length(missing) <= 2);
+      for (auto element = missing; *element; ++element) {
+        REQUIRE((std::string(*element) == "vah265enc" || std::string(*element) == "vapostproc"));
+      }
     } else {
       REQUIRE(parsed);
     }
@@ -412,6 +418,50 @@ TEST_CASE("SDR Main10 negotiation preserves SDR and 8-bit fallback", "[RTSP][SDR
     REQUIRE(audio_events == 0);
   }
 }
+
+#ifdef WOLF_HAS_CODECPARSERS
+TEST_CASE("SDR Main10 probe requires continued output after the first SPS", "[SDR10]") {
+  auto headers = crypto::hex_to_str(
+      "0000000140010c01ffff02200000030090000003000003003fba0240"
+      "0000000142010102200000030090000003000003003fa01020204d96e92930bffc00040005a808680820000003002000000303c1",
+      true);
+  unsigned buffers = state::SDR10_PROBE_FRAMES;
+  bool expected = true;
+  SECTION("One valid SPS then EOS is not a usable pipeline") {
+    buffers = 1;
+    expected = false;
+  }
+  SECTION("Exhausting the four-picture reconstruction pool fails the probe") {
+    buffers = 4;
+    expected = false;
+  }
+  SECTION("Continued output with valid SDR SPS passes") {}
+  SECTION("Continued output without a truthful SDR SPS fails") {
+    headers = "not HEVC";
+    expected = false;
+  }
+  REQUIRE(state::SDR10_PROBE_FRAMES > 4);
+  GError *error = nullptr;
+  // CPU-only sample fixture, not a native VA encoder/decoded-frame acceptance test.
+  gstreamer::gst_element_ptr pipeline(gst_parse_launch("appsrc name=input ! appsink name=probe sync=false", &error),
+                                      [](GstElement *element) {
+                                        gst_element_set_state(element, GST_STATE_NULL);
+                                        gst_object_unref(element);
+                                      });
+  REQUIRE_FALSE(error);
+  REQUIRE(pipeline);
+  gstreamer::gst_element_ptr input(gst_bin_get_by_name(GST_BIN(pipeline.get()), "input"), gst_object_unref);
+  gstreamer::gst_element_ptr sink(gst_bin_get_by_name(GST_BIN(pipeline.get()), "probe"), gst_object_unref);
+  REQUIRE(gst_element_set_state(pipeline.get(), GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE);
+  for (unsigned i = 0; i < buffers; ++i) {
+    auto buffer = gst_buffer_new_allocate(nullptr, headers.size(), nullptr);
+    gst_buffer_fill(buffer, 0, headers.data(), headers.size());
+    REQUIRE(gst_app_src_push_buffer(GST_APP_SRC(input.get()), buffer) == GST_FLOW_OK);
+  }
+  REQUIRE(gst_app_src_end_of_stream(GST_APP_SRC(input.get())) == GST_FLOW_OK);
+  REQUIRE(state::sdr10_probe_samples(sink.get()) == expected);
+}
+#endif
 
 TEST_CASE("Commands (Payload matching)", "[RTSP]") {
   constexpr int port = 8080;
