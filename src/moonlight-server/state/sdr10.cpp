@@ -46,6 +46,16 @@ bool is_sdr10_bitstream(std::string_view annex_b) {
   return false;
 }
 
+std::string sdr10_probe_consumer(const std::string &source, const std::string &encoder) {
+  // Encoder templates can already end in shorthand caps; adjacent shorthand
+  // capsfilters are not valid gst_parse_launch grammar.
+  return fmt::format("{} ! {} ! {} ! capsfilter caps=\"video/x-h265,alignment=au\" ! "
+                     "appsink name=sdr10_probe sync=false",
+                     source,
+                     SDR10_VIDEO_PARAMS,
+                     encoder);
+}
+
 std::optional<Sdr10Pipeline> probe_sdr10(const std::string &render_node,
                                          const std::string &encoder_name,
                                          const std::string &encoder_pipeline,
@@ -96,11 +106,7 @@ std::optional<Sdr10Pipeline> probe_sdr10(const std::string &render_node,
     return std::nullopt;
   }
   // Use the same interpipe boundary as a session, not just a directly linked encoder.
-  auto consumer_text = fmt::format("{} ! {} ! {} ! video/x-h265,alignment=au ! "
-                                   "appsink name=sdr10_probe sync=false",
-                                   probe_source,
-                                   SDR10_VIDEO_PARAMS,
-                                   probe_encoder);
+  auto consumer_text = sdr10_probe_consumer(probe_source, probe_encoder);
   gst_element_ptr pipeline(gst_parse_launch(consumer_text.c_str(), &error), gst_object_unref);
   if (error) {
     logs::log(logs::warning, "[SDR10] Probe could not be constructed: {}", error->message);

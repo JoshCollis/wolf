@@ -314,6 +314,33 @@ TEST_CASE("SDR Main10 negotiation preserves SDR and 8-bit fallback", "[RTSP][SDR
     depth = 0;
     expected_pipeline = "hevc-8bit";
   }
+  SECTION("Probe parses the configured VA encoder ending in shorthand caps") {
+    const auto pipeline = state::sdr10_probe_consumer(
+        "fakesrc",
+        "vah265enc aud=false b-frames=0 ref-frames=1 num-slices=1 bitrate=5000 cpb-size=167 min-qp=20 "
+        "key-int-max=1024 rate-control=cbr target-usage=6 ! h265parse ! "
+        "video/x-h265, profile=main-10, stream-format=byte-stream");
+    auto context = gst_parse_context_new();
+    GError *error = nullptr;
+    auto parsed = gst_parse_launch_full(pipeline.c_str(), context, GST_PARSE_FLAG_NONE, &error);
+    // Without a GPU the VA factory is absent. It must be the ONLY missing
+    // element, never a bogus "video" element or /x-h265 URI from bad grammar.
+    auto missing = gst_parse_context_get_missing_elements(context);
+    if (error) {
+      REQUIRE(error->code == GST_PARSE_ERROR_NO_SUCH_ELEMENT);
+      REQUIRE(missing);
+      REQUIRE(g_strv_length(missing) == 1);
+      REQUIRE(std::string(missing[0]) == "vah265enc");
+    } else {
+      REQUIRE(parsed);
+    }
+    if (parsed)
+      gst_object_unref(parsed);
+    if (error)
+      g_error_free(error);
+    g_strfreev(missing);
+    gst_parse_context_free(context);
+  }
   SECTION("No probed pipeline means no Main10") {
     session.app->hevc_sdr10_gst_pipeline.clear();
     auto info = moonlight::serverinfo(false, 0, 0, 0, "uuid", "Wolf", "", "", {}, 1, true, false);
