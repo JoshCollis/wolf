@@ -49,7 +49,7 @@ export TMPDIR=/home/josh/.hermes/cache/scratch
 revision=$(git rev-parse HEAD)
 docker build --target runner -f docker/sdr10/runtime.Dockerfile \
   --build-arg SOURCE_REVISION="$revision" \
-  --build-arg RUNTIME_IMAGE=wolf-sdr10:cc93c11 \
+  --build-arg RUNTIME_IMAGE=wolf-sdr10:2d220b5 \
   -t "wolf-sdr10:${revision:0:7}" "$context"
 ```
 
@@ -66,3 +66,23 @@ rollback; only the deployment owner may remove the bind after verification.
 GStreamer 1.28.9 produces a new isolation binary, not the historically accepted
 1.26.7 artifact. Native VA/Vulkan/Moonlight and concurrent P010 acceptance remain
 deployment gates; plugin discovery/startup alone cannot establish them.
+
+## Cadence update
+
+The incremental recipe now defaults to `wolf-sdr10:2d220b5`. Verify the exact
+base ID on the build host and record it in provenance (locally loaded images
+can have different IDs on different hosts). This retains native compositor,
+VA dependencies, startup, and baked isolation rather than rebuilding them.
+
+Persisted v7 configs do not inherit changed defaults. A separately approved
+rollout must append `! videorate ! capsfilter caps=video/x-raw(ANY),framerate={fps}/1`
+to the actual configured video source, before any existing isolator, without
+changing other fields. Do not use drop-only or remove isolation. Main10's finite
+startup probe needs both the `{fps}` formatter argument and forwarded producer
+EOS, included in the corresponding source change.
+
+Run `tests/gstreamer` CPU tests and native switching/decoded-output gates before
+cutover. If native tests cause a VA context loss, VCN timeout, or GPU reset, stop
+the rollout: an image build or container startup is not native acceptance. Keep
+the old production image/config and record the blocker; do not reset the host,
+GPU, Docker daemon, or unrelated services as a workaround.

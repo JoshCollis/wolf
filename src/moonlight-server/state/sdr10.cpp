@@ -115,16 +115,19 @@ std::optional<Sdr10Pipeline> probe_sdr10(const std::string &render_node,
                                 fmt::arg("width", 1280),
                                 fmt::arg("height", 720),
                                 fmt::arg("fps", 30));
-    probe_source =
-        fmt::format(fmt::runtime(source_template), "wolf_sdr10_probe", fmt::arg("session_id", "wolf_sdr10_probe"));
+    probe_source = fmt::format(fmt::runtime(source_template),
+                               "wolf_sdr10_probe",
+                               fmt::arg("session_id", "wolf_sdr10_probe"),
+                               fmt::arg("fps", 30));
   } catch (const fmt::format_error &error) {
     logs::log(logs::warning, "[SDR10] Unsupported encoder template: {}", error.what());
     return std::nullopt;
   }
+  // Unlike live producers, this finite probe must flush videorate's held frame.
   auto producer_text = fmt::format(
       "waylanddisplaysrc name=sdr10_source render-node=\"{}\" hdr=false dynamic-hdr=false num-buffers={} ! "
       "{},width=1280,height=720,framerate=30/1 ! "
-      "interpipesink name=wolf_sdr10_probe_video sync=true async=false max-buffers=1",
+      "interpipesink name=wolf_sdr10_probe_video sync=true async=false max-buffers=1 forward-eos=true",
       render_node,
       SDR10_PROBE_FRAMES,
       caps);
