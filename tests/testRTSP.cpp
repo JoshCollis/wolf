@@ -288,6 +288,8 @@ TEST_CASE("SDR Main10 negotiation preserves SDR and 8-bit fallback", "[RTSP][SDR
   int codec = 1;
   int depth = 1;
   int csc = 2; // BT.709, limited range
+  auto expected_color_space = events::ColorSpace::BT709;
+  auto expected_color_range = events::ColorRange::MPEG;
   int expected_status = 200;
   std::string expected_pipeline = "hevc-sdr-main10";
   SECTION("Main10 is a codec capability, HDR stays off") {
@@ -300,19 +302,20 @@ TEST_CASE("SDR Main10 negotiation preserves SDR and 8-bit fallback", "[RTSP][SDR
     REQUIRE(static_cast<unsigned char>(off[1]) == 0x01);
     REQUIRE(static_cast<unsigned char>(off[2]) == 27);
     REQUIRE(off.substr(4) == std::string(27, '\0'));
-#ifdef WOLF_HAS_CODECPARSERS
-    // VPS/SPS from the CPU Main10 encoder smoke: limited BT.709/sRGB, not PQ.
-    auto headers = crypto::hex_to_str(
-        "0000000140010c01ffff02200000030090000003000003003fba0240"
-        "0000000142010102200000030090000003000003003fa01020204d96e92930bffc00040005a808680820000003002000000303c1",
-        true);
-    REQUIRE(state::is_sdr10_bitstream(headers));
-    REQUIRE_FALSE(state::is_sdr10_bitstream("not HEVC"));
-#endif
+  }
+  SECTION("Captured Moonlight CSC1 preference accepts canonical SDR Main10") {
+    csc = 1; // Captured REC601/full preference; decoded VUI remains authoritative.
   }
   SECTION("8-bit HEVC remains 8-bit even in an opted-in app") {
     depth = 0;
     expected_pipeline = "hevc-8bit";
+  }
+  SECTION("8-bit HEVC keeps the requested REC601 full range") {
+    depth = 0;
+    csc = 1;
+    expected_pipeline = "hevc-8bit";
+    expected_color_space = events::ColorSpace::BT601;
+    expected_color_range = events::ColorRange::JPEG;
   }
   SECTION("Probe parses the configured VA encoder ending in shorthand caps") {
     const auto pipeline = state::sdr10_probe_consumer(
@@ -359,18 +362,23 @@ TEST_CASE("SDR Main10 negotiation preserves SDR and 8-bit fallback", "[RTSP][SDR
     codec = 0;
     expected_status = 406;
   }
-  SECTION("Full range is not silently substituted") {
+  SECTION("Other unvalidated CSC preferences remain rejected") {
     csc = 3;
+    expected_status = 406;
+  }
+  SECTION("Undefined CSC color space is rejected") {
+    csc = 6; // common-c defines color spaces 0..2, encoded in bits above range.
     expected_status = 406;
   }
   auto client = tcp_tester::create_client(ioc, 8080, sessions);
   auto request = fmt::format("ANNOUNCE rtsp://00.11.22.33.44:48010 RTSP/1.0\r\nCSeq: 6\r\n\r\n"
                              "a=x-nv-video[0].clientViewportWd:1920\n"
-                             "a=x-nv-video[0].clientViewportHt:1080\n"
+                             "a=x-nv-video[0].clientViewportHt:1200\n"
                              "a=x-nv-video[0].maxFPS:60\n"
                              "a=x-nv-vqos[0].bitStreamFormat:{}\n"
                              "a=x-nv-video[0].dynamicRangeMode:{}\n"
-                             "a=x-nv-video[0].encoderCscMode:{}\n",
+                             "a=x-nv-video[0].encoderCscMode:{}\n"
+                             "a=x-ss-video[0].chromaSamplingType:0\n",
                              codec,
                              depth,
                              csc);
@@ -382,9 +390,23 @@ TEST_CASE("SDR Main10 negotiation preserves SDR and 8-bit fallback", "[RTSP][SDR
   if (expected_status == 200) {
     REQUIRE(video);
     REQUIRE(video->gst_pipeline == expected_pipeline);
-    REQUIRE(video->color_space == events::ColorSpace::BT709);
-    REQUIRE(video->color_range == events::ColorRange::MPEG);
+    REQUIRE(video->display_mode.width == 1920);
+    REQUIRE(video->display_mode.height == 1200);
+    REQUIRE(video->color_space == expected_color_space);
+    REQUIRE(video->color_range == expected_color_range);
     REQUIRE(audio_events == 1);
+#ifdef WOLF_HAS_CODECPARSERS
+    if (depth == 1) {
+      // Unchanged VPS/SPS: Main10 4:2:0, limited BT.709/sRGB (VUI 1/13/1), not PQ.
+      // Validate the same truthful tags for both canonical CSC2 and captured CSC1.
+      auto headers = crypto::hex_to_str(
+          "0000000140010c01ffff02200000030090000003000003003fba0240"
+          "0000000142010102200000030090000003000003003fa01020204d96e92930bffc00040005a808680820000003002000000303c1",
+          true);
+      REQUIRE(state::is_sdr10_bitstream(headers));
+      REQUIRE_FALSE(state::is_sdr10_bitstream("not HEVC"));
+    }
+#endif
   } else {
     REQUIRE_FALSE(video);
     REQUIRE(audio_events == 0);

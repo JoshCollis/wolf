@@ -184,12 +184,15 @@ announce(const RTSP_PACKET &req, const events::StreamSession &session) {
   }
   // Moonlight's HDR preference allows Main10 negotiation. The output stays SDR;
   // this field selects bit depth, never PQ, HDR metadata or active HDR mode.
-  if (dynamic_range == 1 && (!video_format_hevc || session.app->hevc_sdr10_gst_pipeline.empty() || csc != 2 ||
-                             args["x-nv-video[0].clientViewportWd"].value_or(0) <= 0 ||
+  // Qt's shared renderer prefers decoded VUI over its default CSC1 preference.
+  // Only extend acceptance to that captured request; see docker/sdr10/client-colour.md.
+  if (dynamic_range == 1 && (!video_format_hevc || session.app->hevc_sdr10_gst_pipeline.empty() ||
+                             (csc != 1 && csc != 2) || args["x-nv-video[0].clientViewportWd"].value_or(0) <= 0 ||
                              args["x-nv-video[0].clientViewportHt"].value_or(0) <= 0 ||
                              args["x-nv-video[0].clientViewportWd"].value_or(0) % 2 != 0 ||
                              args["x-nv-video[0].clientViewportHt"].value_or(0) % 2 != 0)) {
-    logs::log(logs::warning, "[RTSP] Unsupported Main10 request (only opt-in HEVC SDR, BT.709 limited range)");
+    logs::log(logs::warning,
+              "[RTSP] Unsupported Main10 request (only opt-in HEVC SDR, CSC1/CSC2, even 4:2:0 dimensions)");
     return error_msg(406, "Not Acceptable", req.seq_number);
   }
   if ((video_format_hevc && session.app->hevc_gst_pipeline.empty()) ||
@@ -260,8 +263,11 @@ announce(const RTSP_PACKET &req, const events::StreamSession &session) {
       .bitrate_kbps = bitrate,
       .slices_per_frame = args["x-nv-video[0].videoEncoderSlicesPerFrame"].value_or(1),
 
-      .color_range = (csc & 0x1) ? events::ColorRange::JPEG : events::ColorRange::MPEG,
-      .color_space = events::ColorSpace(csc >> 1),
+      // Main10 is the probed canonical SDR output, not the client's fallback
+      // preference. Keep session fields truthful without changing 8-bit behavior.
+      .color_range = dynamic_range == 1 ? events::ColorRange::MPEG
+                                        : ((csc & 0x1) ? events::ColorRange::JPEG : events::ColorRange::MPEG),
+      .color_space = dynamic_range == 1 ? events::ColorSpace::BT709 : events::ColorSpace(csc >> 1),
 
       .client_ip = session.ip,
       .rtp_secret_payload = session.rtp_secret_payload,
