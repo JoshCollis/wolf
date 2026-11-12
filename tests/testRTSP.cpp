@@ -323,6 +323,14 @@ TEST_CASE("SDR Main10 negotiation preserves SDR and 8-bit fallback", "[RTSP][SDR
     auto context = gst_parse_context_new();
     GError *error = nullptr;
     auto parsed = gst_parse_launch_full(pipeline.c_str(), context, GST_PARSE_FLAG_NONE, &error);
+    REQUIRE(parsed);
+    auto consumers = gst_bin_iterate_all_by_element_factory_name(GST_BIN(parsed), "dmabufisolate");
+    GValue consumer = G_VALUE_INIT;
+    REQUIRE(gst_iterator_next(consumers, &consumer) == GST_ITERATOR_OK);
+    g_value_reset(&consumer);
+    REQUIRE(gst_iterator_next(consumers, &consumer) == GST_ITERATOR_DONE);
+    g_value_unset(&consumer);
+    gst_iterator_free(consumers);
     // Without a GPU the VA factory is absent. It must be the ONLY missing
     // element, never a bogus "video" element or /x-h265 URI from bad grammar.
     auto missing = gst_parse_context_get_missing_elements(context);

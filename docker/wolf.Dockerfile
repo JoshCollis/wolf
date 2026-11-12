@@ -72,7 +72,7 @@ RUN --mount=type=cache,id=${CCACHE_ID},target=/cache/ccache \
     -DBUILD_TESTING=OFF \
     -G Ninja && \
     ninja -j "$BUILD_JOBS" -C $CMAKE_BUILD_DIR wolf && \
-    ninja -j "$BUILD_JOBS" -C $CMAKE_BUILD_DIR fake-udev && \
+    ninja -j "$BUILD_JOBS" -C $CMAKE_BUILD_DIR fake-udev gstdmabufisolate && \
     # We have to copy out the built executables because this will only be available inside the buildkit cache
     cp $CMAKE_BUILD_DIR/src/moonlight-server/wolf /wolf/wolf && \
     cp $CMAKE_BUILD_DIR/src/fake-udev/fake-udev /wolf/fake-udev
@@ -136,6 +136,8 @@ RUN mkdir -p $WOLF_CFG_FOLDER
 
 COPY --from=wolf-builder /wolf/wolf /wolf/wolf
 COPY --from=wolf-builder /wolf/fake-udev /wolf/fake-udev
+COPY --from=wolf-builder /cache/cmake-build/src/gst-dmabuf-isolate/libgstdmabufisolate.so /usr/local/lib64/gstreamer-1.0/
+COPY src/gst-dmabuf-isolate/ /usr/share/wolf-build/dmabufisolate/
 
 ENV GST_GL_API=gles2 \
     GST_GL_PLATFORM=egl \
