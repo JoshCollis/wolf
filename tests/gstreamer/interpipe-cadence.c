@@ -3,6 +3,8 @@
 #include <gst/app/gstappsrc.h>
 #include <gst/gst.h>
 #include <gst/video/video.h>
+#include <signal.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -20,12 +22,80 @@ typedef struct {
 } Stats;
 
 static GQuark owner;
-static gboolean failed;
+static gint failed;
+static const gchar *injection;
+static volatile sig_atomic_t cleaning;
 static const gchar *native_caps;
 static const gchar *native_params;
 static const gchar *native_encoder;
 static guint image_width = 64, image_height = 64;
 static guint probe_frames = 12;
+
+static void fail(const gchar *kind, const gchar *format, ...) {
+  if (!g_atomic_int_compare_and_exchange(&failed, FALSE, TRUE))
+    return;
+  va_list args;
+  va_start(args, format);
+  gchar *detail = g_strdup_vprintf(format, args);
+  va_end(args);
+  g_printerr("FIRST_FAILURE kind=%s %s\n", kind, detail);
+  g_free(detail);
+}
+
+static void watchdog(int sig) {
+  (void)sig;
+  if (cleaning) {
+    const char message[] = "WATCHDOG cleanup exceeded 5 seconds; exiting without claiming cleanup\n";
+    (void)write(STDERR_FILENO, message, sizeof(message) - 1);
+  } else {
+    const char message[] = "WATCHDOG active phase exceeded 90 seconds\n";
+    (void)write(STDERR_FILENO, message, sizeof(message) - 1);
+  }
+  _exit(124);
+}
+
+static void observe_diagnostic(const gchar *message) {
+  if (strstr(message, "context is lost") || strstr(message, "ERROR_DEVICE_LOST") ||
+      strstr(message, "contains a NAL unit of length 0"))
+    fail("native-diagnostic", "%s", message);
+}
+
+static void diagnostic_log(GstDebugCategory *category,
+                           GstDebugLevel level,
+                           const gchar *file,
+                           const gchar *function,
+                           gint line,
+                           GObject *object,
+                           GstDebugMessage *message,
+                           gpointer data) {
+  (void)category;
+  (void)file;
+  (void)function;
+  (void)line;
+  (void)object;
+  (void)data;
+  if (level <= GST_LEVEL_WARNING)
+    observe_diagnostic(gst_debug_message_get(message));
+}
+
+static void cleanup(GstElement **pipelines, guint count) {
+  cleaning = TRUE;
+  alarm(5);
+  if (g_strcmp0(injection, "cleanup-timeout") == 0)
+    for (;;)
+      pause();
+  for (guint i = 0; i < count; ++i) {
+    GstState state = GST_STATE_VOID_PENDING;
+    if (gst_element_set_state(pipelines[i], GST_STATE_NULL) == GST_STATE_CHANGE_FAILURE ||
+        gst_element_get_state(pipelines[i], &state, NULL, 0) == GST_STATE_CHANGE_FAILURE || state != GST_STATE_NULL)
+      fail("cleanup-state", "pipeline=%u did not reach NULL", i);
+  }
+  for (guint i = 0; i < count; ++i)
+    gst_object_unref(pipelines[i]);
+  g_print("CLEANUP complete pipelines=%u\n", count);
+  cleaning = FALSE;
+  alarm(90);
+}
 
 typedef struct {
   GstElement *src;
@@ -185,8 +255,9 @@ static GstElement *consumer(const gchar *template, const gchar *id, guint fps, g
     gst_object_unref(sink);
     return p;
   }
-  gchar *text = g_strdup_printf("%s ! %s fakesink name=sink sync=false async=false",
+  gchar *text = g_strdup_printf("%s ! %s %s fakesink name=sink sync=false async=false",
                                 src,
+                                g_strcmp0(injection, "zero") == 0 && g_str_equal(id, "own") ? "valve drop=true !" : "",
                                 dma ? "dmabufisolate !"
                                     : "videoconvertscale ! video/x-raw,format=NV12,width=64,height=64 ! "
                                       "x264enc tune=zerolatency speed-preset=ultrafast threads=1 !");
@@ -210,7 +281,7 @@ static void check_bus(GstElement *p) {
     gchar *debug = NULL;
     gst_message_parse_error(message, &error, &debug);
     g_printerr("ERROR %s: %s (%s)\n", GST_OBJECT_NAME(message->src), error->message, debug ? debug : "");
-    failed = TRUE;
+    fail("bus-error", "%s: %s (%s)", GST_OBJECT_NAME(message->src), error->message, debug ? debug : "");
     g_error_free(error);
     g_free(debug);
     gst_message_unref(message);
@@ -218,12 +289,28 @@ static void check_bus(GstElement *p) {
   gst_object_unref(bus);
 }
 
-static void measure(GstElement *p, Stats *s, guint expected, const gchar *label) {
+static gboolean wait_checked(GstElement **pipelines, guint count, gint64 duration) {
+  gint64 until = g_get_monotonic_time() + duration;
+  do {
+    for (guint i = 0; i < count; ++i)
+      check_bus(pipelines[i]);
+    if (g_atomic_int_get(&failed))
+      return FALSE;
+    gint64 left = until - g_get_monotonic_time();
+    if (left <= 0)
+      return TRUE;
+    g_usleep(MIN(left, 10000));
+  } while (TRUE);
+}
+
+static void
+measure(GstElement *p, Stats *s, guint expected, const gchar *label, GstElement **pipelines, guint pipeline_count) {
   g_mutex_lock(&s->lock);
   guint before = s->count;
   GstClockTime first = s->last;
   g_mutex_unlock(&s->lock);
-  g_usleep(G_USEC_PER_SEC);
+  if (!wait_checked(pipelines, pipeline_count, G_USEC_PER_SEC))
+    return;
   g_mutex_lock(&s->lock);
   guint count = s->count - before;
   double fps = s->last > first ? count * 1e9 / (s->last - first) : 0;
@@ -246,7 +333,16 @@ static void measure(GstElement *p, Stats *s, guint expected, const gchar *label)
   gchar *cs = caps ? gst_caps_to_string(caps) : g_strdup("NULL");
   g_print("%s %s frames=%u pts_fps=%.2f caps=%s\n", valid ? "PASS" : "FAIL", label, count, fps, cs);
   if (!valid)
-    failed = TRUE;
+    fail(count == 0 ? "zero-output" : "cadence", "%s frames=%u pts_fps=%.2f caps=%s", label, count, fps, cs);
+  if (native_caps && valid) {
+    GstElement *encoder = gst_bin_get_by_name(GST_BIN(p), "cadence_encoder");
+    if (encoder) {
+      guint bitrate = 0, cpb = 0;
+      g_object_get(encoder, "bitrate", &bitrate, "cpb-size", &cpb, NULL);
+      g_print("EFFECTIVE bitrate=%u cpb-size=%u\n", bitrate, cpb);
+      gst_object_unref(encoder);
+    }
+  }
   g_free(cs);
   if (caps)
     gst_caps_unref(caps);
@@ -255,6 +351,7 @@ static void measure(GstElement *p, Stats *s, guint expected, const gchar *label)
 }
 
 static void run_case(const gchar *template, guint own_fps, guint lobby_fps, gboolean dma) {
+  g_print("CASE own=%u lobby=%u dma=%d native=%d\n", own_fps, lobby_fps, dma, native_caps != NULL);
   Stats joining = {0}, resident = {0};
   Feed feeds[2] = {{0}, {0}};
   g_mutex_init(&joining.lock);
@@ -274,7 +371,19 @@ static void run_case(const gchar *template, guint own_fps, guint lobby_fps, gboo
   GstElement *r = consumer(template, "lobby", lobby_fps, dma, &resident);
   GstElement *pipelines[] = {c, r, a, b};
   for (guint i = 0; i < G_N_ELEMENTS(pipelines); ++i)
-    g_assert(gst_element_set_state(pipelines[i], GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE);
+    if (gst_element_set_state(pipelines[i], GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE) {
+      fail("start-state", "pipeline=%u failed PLAYING", i);
+      break;
+    }
+  if (g_strcmp0(injection, "error") == 0) {
+    GError *error = g_error_new_literal(GST_CORE_ERROR, GST_CORE_ERROR_FAILED, "injected bus error");
+    gst_element_post_message(c, gst_message_new_error(GST_OBJECT(c), error, "CPU-only injection"));
+    g_error_free(error);
+  }
+  if (g_strcmp0(injection, "context-loss") == 0)
+    observe_diagnostic("injected ERROR_DEVICE_LOST");
+  if (g_strcmp0(injection, "cleanup-timeout") == 0)
+    fail("injected-cleanup", "CPU-only cleanup watchdog test");
   if (dma)
     for (guint i = 0; i < 2; ++i)
       feeds[i].thread = g_thread_new("P010-feed", feed_dma, &feeds[i]);
@@ -283,9 +392,14 @@ static void run_case(const gchar *template, guint own_fps, guint lobby_fps, gboo
   g_free(name);
   g_assert(src);
   for (guint stage = 0; stage < 3; ++stage) {
-    if (stage)
+    if (!wait_checked(pipelines, G_N_ELEMENTS(pipelines), 0))
+      break;
+    if (stage) {
+      g_print("SWITCH stage=%u\n", stage);
       g_object_set(src, "listen-to", stage == 1 ? "lobby_video" : "own_video", NULL);
-    g_usleep(300000);
+    }
+    if (!wait_checked(pipelines, G_N_ELEMENTS(pipelines), 300000))
+      break;
     gchar *listening = NULL;
     g_object_get(src, "listen-to", &listening, NULL);
     GstElement *own_sink = gst_bin_get_by_name(GST_BIN(a), "own_video");
@@ -300,22 +414,24 @@ static void run_case(const gchar *template, guint own_fps, guint lobby_fps, gboo
                  listening,
                  own_listeners,
                  lobby_listeners);
-      failed = TRUE;
+      fail("routing", "stage=%u listen-to=%s listeners=%u/%u", stage, listening, own_listeners, lobby_listeners);
     }
     g_free(listening);
     gst_object_unref(own_sink);
     gst_object_unref(lobby_sink);
+    if (g_atomic_int_get(&failed))
+      break;
     gchar *label = g_strdup_printf("%s own=%u lobby=%u stage=%u",
                                    native_caps ? "native-VA" : (dma ? "opaque-P010-DMABuf" : "x264"),
                                    own_fps,
                                    lobby_fps,
                                    stage);
-    measure(c, &joining, own_fps, label);
+    measure(c, &joining, own_fps, label, pipelines, G_N_ELEMENTS(pipelines));
     g_free(label);
+    if (g_atomic_int_get(&failed))
+      break;
     if (stage == 1)
-      measure(r, &resident, lobby_fps, "resident still flowing");
-    for (guint i = 0; i < G_N_ELEMENTS(pipelines); ++i)
-      check_bus(pipelines[i]);
+      measure(r, &resident, lobby_fps, "resident still flowing", pipelines, G_N_ELEMENTS(pipelines));
   }
   gst_object_unref(src);
   if (dma)
@@ -324,10 +440,7 @@ static void run_case(const gchar *template, guint own_fps, guint lobby_fps, gboo
       g_thread_join(feeds[i].thread);
       gst_object_unref(feeds[i].src);
     }
-  for (guint i = 0; i < G_N_ELEMENTS(pipelines); ++i) {
-    gst_element_set_state(pipelines[i], GST_STATE_NULL);
-    gst_object_unref(pipelines[i]);
-  }
+  cleanup(pipelines, G_N_ELEMENTS(pipelines));
   g_mutex_clear(&joining.lock);
   g_mutex_clear(&resident.lock);
   if (joining.capture)
@@ -337,6 +450,7 @@ static void run_case(const gchar *template, guint own_fps, guint lobby_fps, gboo
 }
 
 static void finite_probe(const gchar *template) {
+  g_print("CASE finite frames=%u native=%d\n", probe_frames, native_caps != NULL);
   Stats stats = {0};
   if (native_caps) {
     stats.capture = fopen("finite.encoded", "wb");
@@ -352,12 +466,31 @@ static void finite_probe(const gchar *template) {
    * so videorate flushes its last held frame, rather than leaving 11 of 12. */
   g_object_set(inter, "forward-eos", TRUE, NULL);
   GstElement *c = consumer(template, "own", 30, FALSE, &stats);
-  gst_element_set_state(c, GST_STATE_PLAYING);
-  gst_element_set_state(p, GST_STATE_PLAYING);
+  if (gst_element_set_state(c, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE ||
+      gst_element_set_state(p, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE)
+    fail("start-state", "finite PLAYING failed");
   GstBus *bus = gst_element_get_bus(c);
-  GstMessage *eos = gst_bus_timed_pop_filtered(bus, 7 * GST_SECOND, GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
-  gst_element_set_state(c, GST_STATE_NULL);
-  gst_element_set_state(p, GST_STATE_NULL);
+  GstMessage *eos = NULL;
+  gint64 start = g_get_monotonic_time();
+  while (!eos && !g_atomic_int_get(&failed) && g_get_monotonic_time() - start < 7 * G_USEC_PER_SEC) {
+    check_bus(p);
+    eos = gst_bus_timed_pop_filtered(bus, 10 * GST_MSECOND, GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+    g_mutex_lock(&stats.lock);
+    guint count = stats.count;
+    g_mutex_unlock(&stats.lock);
+    if (!count && g_get_monotonic_time() - start > G_USEC_PER_SEC)
+      fail("zero-output", "finite producer has no encoded output");
+  }
+  if (eos && GST_MESSAGE_TYPE(eos) == GST_MESSAGE_ERROR) {
+    GError *error = NULL;
+    gst_message_parse_error(eos, &error, NULL);
+    fail("bus-error", "finite: %s", error->message);
+    g_error_free(error);
+  }
+  gst_object_unref(generator);
+  gst_object_unref(inter);
+  GstElement *pipelines[] = {c, p};
+  cleanup(pipelines, G_N_ELEMENTS(pipelines));
   /* restart-ts timestamps live arrival, so native startup can legitimately
    * duplicate/drop a few frames. Still require sustained output beyond the pool. */
   gboolean count_valid = native_caps ? stats.count >= probe_frames * .95 && stats.count <= probe_frames * 1.05
@@ -365,14 +498,10 @@ static void finite_probe(const gchar *template) {
   gboolean valid = eos && GST_MESSAGE_TYPE(eos) == GST_MESSAGE_EOS && count_valid;
   g_print("%s finite probe frames=%u expected=%u\n", valid ? "PASS" : "FAIL", stats.count, probe_frames);
   if (!valid)
-    failed = TRUE;
+    fail("finite-output", "frames=%u expected=%u", stats.count, probe_frames);
   if (eos)
     gst_message_unref(eos);
   gst_object_unref(bus);
-  gst_object_unref(generator);
-  gst_object_unref(inter);
-  gst_object_unref(c);
-  gst_object_unref(p);
   g_mutex_clear(&stats.lock);
   if (stats.capture)
     fclose(stats.capture);
@@ -380,8 +509,14 @@ static void finite_probe(const gchar *template) {
 
 int main(int argc, char **argv) {
   gst_init(&argc, &argv);
-  if (argc != 2) {
-    g_printerr("usage: %s config.v7.toml\n", argv[0]);
+  signal(SIGALRM, watchdog);
+  alarm(90);
+  const gchar *mode = argc >= 3 ? argv[2] : "matrix";
+  guint repeat = argc == 4 ? (guint)g_ascii_strtoull(argv[3], NULL, 10) : 1;
+  if (argc < 2 || argc > 4 || repeat < 1 || repeat > 3 ||
+      (!g_str_equal(mode, "matrix") && !g_str_equal(mode, "finite") && !g_str_equal(mode, "120:60") &&
+       !g_str_equal(mode, "60:120") && !g_str_equal(mode, "30:120"))) {
+    g_printerr("usage: %s config.v7.toml [matrix|finite|120:60|60:120|30:120] [repeat:1..3]\n", argv[0]);
     return 2;
   }
   gchar *config = NULL;
@@ -396,29 +531,38 @@ int main(int argc, char **argv) {
   native_caps = g_getenv("WOLF_CADENCE_NATIVE_CAPS");
   native_params = g_getenv("WOLF_CADENCE_NATIVE_PARAMS");
   native_encoder = g_getenv("WOLF_CADENCE_NATIVE_ENCODER");
+  injection = g_getenv("WOLF_CADENCE_INJECT");
   if (native_caps) {
-    g_assert(native_params && native_encoder);
-    const gchar *width = g_getenv("WOLF_CADENCE_WIDTH"), *height = g_getenv("WOLF_CADENCE_HEIGHT");
-    image_width = width ? atoi(width) : 320;
-    image_height = height ? atoi(height) : 180;
-    if (g_getenv("WOLF_CADENCE_LARGE")) {
-      probe_frames = 120;
-      finite_probe(template);
-    } else {
-      run_case(template, 120, 60, FALSE);
-      run_case(template, 30, 120, FALSE);
+    if (!native_params || !native_encoder || g_str_equal(mode, "matrix") || injection ||
+        g_getenv("WOLF_CADENCE_LARGE")) {
+      g_printerr("Native mode requires one explicit case/finite; matrix, legacy LARGE and injection are forbidden\n");
+      return 2;
     }
-    g_free(template);
-    g_free(config);
-    return failed ? 1 : 0;
+    const gchar *width = g_getenv("WOLF_CADENCE_WIDTH"), *height = g_getenv("WOLF_CADENCE_HEIGHT");
+    image_width = width ? atoi(width) : 1280;
+    image_height = height ? atoi(height) : 720;
+    probe_frames = 120;
+    gst_debug_set_default_threshold(GST_LEVEL_WARNING);
+    gst_debug_add_log_function(diagnostic_log, NULL, NULL);
   }
   g_print("%s\n", gst_version_string());
-  run_case(template, 120, 60, FALSE);
-  run_case(template, 60, 120, FALSE);
-  run_case(template, 30, 120, FALSE);
-  run_case(template, 120, 60, TRUE);
-  run_case(template, 30, 120, TRUE);
-  finite_probe(template);
+  for (guint i = 0; i < repeat && !g_atomic_int_get(&failed); ++i) {
+    if (g_str_equal(mode, "finite"))
+      finite_probe(template);
+    else if (!g_str_equal(mode, "matrix")) {
+      guint own = 0, lobby = 0;
+      (void)sscanf(mode, "%u:%u", &own, &lobby);
+      run_case(template, own, lobby, FALSE);
+    } else {
+      const guint rates[][3] = {{120, 60, FALSE}, {60, 120, FALSE}, {30, 120, FALSE}, {120, 60, TRUE}, {30, 120, TRUE}};
+      for (guint j = 0; j < G_N_ELEMENTS(rates) && !g_atomic_int_get(&failed); ++j)
+        run_case(template, rates[j][0], rates[j][1], rates[j][2]);
+      if (!g_atomic_int_get(&failed))
+        finite_probe(template);
+    }
+  }
+  if (native_caps)
+    gst_debug_remove_log_function(diagnostic_log);
   g_free(template);
   g_free(config);
   return failed ? 1 : 0;

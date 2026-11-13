@@ -32,10 +32,21 @@ tests, not performance/load tests. Native GPU acceptance is still required.
 For a separately authorized disposable Linux container, the same executable
 accepts `WOLF_CADENCE_NATIVE_CAPS`, `WOLF_CADENCE_NATIVE_PARAMS`, and
 `WOLF_CADENCE_NATIVE_ENCODER` pipeline fragments, plus width/height environment
-variables. Native mode uses real `waylanddisplaysrc` producers on renderD128,
-the supplied isolation/VPP/encoder path, both mixed-rate switch cases, and
-encoded captures in its working directory. `WOLF_CADENCE_LARGE=1` instead runs
-a finite 120-input-frame, 30-FPS producer check. Timestamp rebasing can add/drop
+variables. Native mode requires an explicit selection (no implicit matrix):
+
+```sh
+interpipe-cadence source.toml finite 1  # 120 inputs at 30 FPS in native mode
+interpipe-cadence source.toml 120:60 1 # own/request120, occupied producer60
+interpipe-cadence source.toml 60:120 1
+interpipe-cadence source.toml 30:120 2 # recreate the same case twice IN ONE PROCESS
+```
+
+The optional repetition count is 1..3. Native geometry defaults to 1280×720;
+the supplied VPP fragment must specify matching output dimensions. The legacy
+`WOLF_CADENCE_LARGE` and native `matrix` are rejected. Test baseline and candidate
+using identical parameters before progressing to mixed or repeated cases.
+Native mode uses real `waylanddisplaysrc` producers and encoded captures in its
+working directory. The finite producer forwards EOS. Timestamp rebasing can add/drop
 a few startup frames, so this native finite count allows 5%; software regression
 counts stay exact. Decode captures independently; the caps alone are not proof.
 
@@ -44,3 +55,19 @@ do not weaken memory, precision, or codec properties to obtain a passing gate.
 This harness does not prove parity with Wolf's shared GstContext handling or
 real client playback. Its native mode is an acceptance diagnostic, not a
 production load driver or a claim that all native paths pass.
+
+The harness latches one `FIRST_FAILURE`, checks bus errors at most every 10ms
+while measuring/settling, and stops before another switch or case. Native GST
+warnings containing context loss, ERROR_DEVICE_LOST or corrupt zero-length NALs
+also latch failure. A 90-second active-phase watchdog and 5-second cleanup
+watchdog bound process lifetime (exit124 does NOT claim successful cleanup).
+The harness cannot intercept arbitrary driver stderr or monitor kernel health:
+the parent must supervise those externally and stop on any new GPU fault.
+NULL is synchronous by GStreamer contract; checking it is diagnostic hygiene,
+not evidence of a runtime lifecycle repair.
+
+`cadence-safety` injects CPU-only bus/zero-output/context-loss/blocked-cleanup
+failures and asserts first-failure classification, no later switch/case, and
+bounded exit. It also checks selectable finite same-process repetition.
+Failure injections are forbidden with native inputs. Passing these tests is not
+native acceptance, a HEVC fix, or deployment readiness.
