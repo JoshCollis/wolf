@@ -466,6 +466,18 @@ static void finite_probe(const gchar *template) {
    * so videorate flushes its last held frame, rather than leaving 11 of 12. */
   g_object_set(inter, "forward-eos", TRUE, NULL);
   GstElement *c = consumer(template, "own", 30, FALSE, &stats);
+  if (!native_caps) {
+    /* This exact-count CPU fixture tests EOS flushing, not wall-clock rebasing.
+     * restart-ts uses buffer arrival time and can legitimately duplicate frames
+     * during software encoder startup. Keep deterministic 0-based source PTS;
+     * the live switching matrix above still exercises the unmodified template. */
+    g_object_set(generator, "is-live", FALSE, NULL);
+    GstElement *src = gst_bin_get_by_name(GST_BIN(c), "interpipesrc_own_video");
+    g_assert(src);
+    gst_util_set_object_arg(G_OBJECT(src), "stream-sync", "passthrough-ts");
+    g_object_set(src, "format", GST_FORMAT_TIME, NULL);
+    gst_object_unref(src);
+  }
   if (gst_element_set_state(c, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE ||
       gst_element_set_state(p, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE)
     fail("start-state", "finite PLAYING failed");

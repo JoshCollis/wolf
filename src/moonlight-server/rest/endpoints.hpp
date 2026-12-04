@@ -68,7 +68,7 @@ void serverinfo(const std::shared_ptr<typename SimpleWeb::Server<T>::Response> &
   auto local_ip = get_host_ip<T>(request, state);
 
   // Main10 is a codec capability, not an active HDR state. Only advertise a
-  // path that survived the source/encoder/SPS probe and is still in an app.
+  // path with explicit native encode/decode evidence that is still in an app.
   bool support_sdr10 = cfg->profiles && ranges::any_of(*cfg->profiles->load(), [](const auto &profile) {
                          return ranges::any_of(*profile->apps->load(),
                                                [](const auto &app) { return !app->hevc_sdr10_gst_pipeline.empty(); });

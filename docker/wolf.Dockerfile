@@ -138,6 +138,9 @@ COPY --from=wolf-builder /wolf/wolf /wolf/wolf
 COPY --from=wolf-builder /wolf/fake-udev /wolf/fake-udev
 COPY --from=wolf-builder /cache/cmake-build/src/gst-dmabuf-isolate/libgstdmabufisolate.so /usr/local/lib64/gstreamer-1.0/
 COPY src/gst-dmabuf-isolate/ /usr/share/wolf-build/dmabufisolate/
+COPY scripts/sdr10-validate.py /usr/share/wolf-build/sdr10-validate.py
+RUN sha256sum /wolf/wolf /wolf/fake-udev \
+    /usr/local/lib64/gstreamer-1.0/libgstdmabufisolate.so > /usr/share/wolf-build/SHA256SUMS
 
 ENV GST_GL_API=gles2 \
     GST_GL_PLATFORM=egl \
@@ -161,6 +164,11 @@ ENV GST_GL_API=gles2 \
     PUID=0 \
     PGID=0 \
     UNAME="root"
+
+# GStreamer's va plugin only registers encoders on allow-listed drivers (iHD, Mesa).
+# This also exposes vah264enc on the legacy i965 driver (pre-Broadwell Intel iGPUs);
+# the image ships no other VA driver that this affects.
+ENV GST_VA_ALL_DRIVERS=1
 
 # Setting up XDG_RUNTIME_DIR this will automatically create a volume when starting the container
 VOLUME /run/user/wolf/

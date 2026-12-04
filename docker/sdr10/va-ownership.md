@@ -1,5 +1,10 @@
 # Isolated DMABuf input needs a VA-owned encoder boundary
 
+Historical November evidence below. December's candidate retains this boundary
+but replaces startup probing with explicit offline encode/decode receipts:
+see [acceptance.md](acceptance.md). The later Gill VCN timeout is unresolved;
+these older passes are not acceptance of the new source/image.
+
 ## Native evidence (parent, Gill, serial isolated fixtures)
 
 All runs used the same Main10 encoder/profile, SDR caps and 120 requested frames:

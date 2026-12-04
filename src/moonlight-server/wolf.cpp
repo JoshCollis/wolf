@@ -20,6 +20,7 @@
 #include <rtsp/net.hpp>
 #include <sessions/handlers.hpp>
 #include <state/config.hpp>
+#include <state/sdr10.hpp>
 #include <streaming/streaming.hpp>
 #include <vector>
 
@@ -283,6 +284,22 @@ void run() {
 
 int main(int argc, char *argv[]) try {
   logs::init(logs::parse_level(utils::get_env("WOLF_LOG_LEVEL", "INFO")));
+  // Explicit offline helpers exit before servers, audio, config migration or
+  // crash handlers. Only the external latched validator may run the GPU probe.
+  if (argc > 1) {
+    const std::string mode = argv[1];
+    if (mode == "--sdr10-export" && argc == 4) {
+      streaming::init();
+      state::export_sdr10_request(argv[2], argv[3]);
+      return 0;
+    }
+    if (mode == "--sdr10-probe" && argc == 5) {
+      streaming::init();
+      return state::sdr10_probe_worker(argv[2], argv[3], argv[4]);
+    }
+    logs::log(logs::error, "Usage: wolf [--sdr10-export CONFIG REQUEST | --sdr10-probe REQUEST RESULT CAPTURE]");
+    return 2;
+  }
   // Graceful termination: stop all sessions/lobbies before exiting (see run()).
   std::signal(SIGINT, graceful_shutdown_handler);
   std::signal(SIGTERM, graceful_shutdown_handler);

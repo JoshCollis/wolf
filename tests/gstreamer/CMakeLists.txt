@@ -16,3 +16,5 @@ add_test(NAME cadence-safety COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURC
         $<TARGET_FILE:interpipe-cadence>
         ${CMAKE_CURRENT_SOURCE_DIR}/../../src/moonlight-server/state/default/config.v7.toml)
 set_tests_properties(cadence-safety PROPERTIES TIMEOUT 30)
+add_test(NAME sdr10-safety COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test-sdr10-safety.py)
+set_tests_properties(sdr10-safety PROPERTIES TIMEOUT 10)

@@ -22,7 +22,10 @@ GPU DMABufs**: passing does not validate VA imports, modifiers, Main10 encoding,
 color accuracy, or Moonlight playback.
 
 A finite 12-frame probe also checks EOS forwarding, required to flush the last
-frame held by videorate in the Main10 startup check.
+frame held by videorate in the offline Main10 check. This exact-count CPU fixture
+uses deterministic source timestamps (non-live source and passthrough-ts); live
+restart-ts arrival jitter can legitimately duplicate frames during encoder
+startup. The live switching matrix still uses the actual unmodified template.
 
 Run on the target GStreamer/interpipe versions. These are bounded correctness
 tests, not performance/load tests. Native GPU acceptance is still required.

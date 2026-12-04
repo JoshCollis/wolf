@@ -10,6 +10,7 @@
 using Catch::Matchers::Equals;
 
 #include <crypto/crypto.hpp>
+#include <fstream>
 #include <moonlight/protocol.hpp>
 #include <openssl/x509.h>
 #include <range/v3/view.hpp>
@@ -22,9 +23,15 @@ using namespace state;
 using namespace ranges;
 
 TEST_CASE("LocalState load TOML", "[LocalState]") {
+  const auto config_bytes = [] {
+    std::ifstream input("config.test.toml");
+    return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+  };
+  const auto before = config_bytes();
   auto event_bus = std::make_shared<events::EventBusType>();
   auto running_sessions = std::make_shared<immer::atom<immer::vector<events::StreamSession>>>();
   auto state = state::load_or_default("config.test.toml", event_bus, running_sessions);
+  REQUIRE(config_bytes() == before); // No profile/pairing/runner rewrite just to discover capabilities.
   REQUIRE(state.hostname == "Wolf");
   REQUIRE(state.uuid == "0000-1111-2222-3333");
   REQUIRE(state.support_hevc);
@@ -36,6 +43,7 @@ TEST_CASE("LocalState load TOML", "[LocalState]") {
     REQUIRE_THAT(apps, Catch::Matchers::SizeIs(2));
 
     auto first_app = apps.at(0);
+    REQUIRE(first_app->hevc_sdr10_gst_pipeline.empty()); // Unverified/unsupported paths cannot claim Main10.
     REQUIRE_THAT(first_app->base.title, Equals("Firefox"));
     REQUIRE_THAT(first_app->base.id, Equals("304556286"));
     REQUIRE_THAT(first_app->base.icon_png_path.value(), Equals("firefox.png"));

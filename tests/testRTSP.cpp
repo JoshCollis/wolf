@@ -19,6 +19,65 @@ using namespace rtsp;
 using namespace wolf::core::audio;
 using namespace wolf::core;
 
+TEST_CASE("SDR10 capability requires complete matching native encode and decode evidence", "[SDR10]") {
+  const std::string request(64, 'a');
+  const std::string runtime(64, 'b');
+  state::Sdr10Receipt receipt{
+      .schema = 1,
+      .status = "validated",
+      .request_sha256 = request,
+      .runtime_sha256 = runtime,
+      .producer_caps = "video/x-raw(memory:DMABuf),format=DMA_DRM,drm-format=P010:0x0200000020801b04",
+      .encoded_frames = 12,
+      .decoded_frames = 12,
+      .bitstream_sha256 = std::string(64, 'c')};
+  SECTION("Complete evidence passes") {
+    REQUIRE(state::valid_sdr10_receipt(receipt, request, runtime));
+    return;
+  }
+  SECTION("SPS alone is not decode evidence") {
+    receipt.decoded_frames = 0;
+  }
+  SECTION("Partial output cannot advertise Main10") {
+    receipt.encoded_frames = 4;
+  }
+  SECTION("An encoded-only worker result cannot advertise Main10") {
+    receipt.status = "encoded-only";
+  }
+  SECTION("Old schema is not accepted") {
+    receipt.schema = 0;
+  }
+  SECTION("Changed source or encoder requires revalidation") {
+    receipt.request_sha256[0] = 'c';
+  }
+  SECTION("Changed binary driver GPU or host boot requires revalidation") {
+    receipt.runtime_sha256[0] = 'c';
+  }
+  SECTION("Missing capture is not accepted") {
+    receipt.bitstream_sha256.clear();
+  }
+  SECTION("Eight bit producer is not accepted") {
+    receipt.producer_caps = "video/x-raw(memory:DMABuf),format=DMA_DRM,drm-format=NV12";
+  }
+  SECTION("Caps cannot inject another pipeline") {
+    receipt.producer_caps += " ! identity";
+  }
+  REQUIRE_FALSE(state::valid_sdr10_receipt(receipt, request, runtime));
+}
+
+TEST_CASE("SDR10 receipt absence cannot start a native probe", "[SDR10]") {
+  state::Sdr10Request request{"/no/gpu", "no-encoder", "no-encoder", "no-source", "no-postproc"};
+  REQUIRE_FALSE(state::load_sdr10_receipt("", request));
+  REQUIRE_FALSE(state::load_sdr10_receipt("/nonexistent/sdr10/receipt.json", request));
+  // Device-specific VPP must be identical for the live consumer and probe.
+  auto params = state::sdr10_video_params("varenderD129postproc");
+  REQUIRE(params.find("varenderD129postproc") != std::string::npos);
+  REQUIRE(params.find("vapostproc") == std::string::npos);
+  REQUIRE(params.find("dmabufisolate !") == 0);
+  auto consumer = state::sdr10_probe_consumer("source", "encoder", "varenderD129postproc");
+  REQUIRE(consumer.find(params) != std::string::npos);
+}
+
 /**
  * In order to test rtsp::tcp_connection we create a derived class that does the opposite:
  * instead of waiting for a message; it'll first send a message and then wait for a response.

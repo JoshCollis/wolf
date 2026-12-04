@@ -1,5 +1,9 @@
 # Cached SDR Main10 runtime packaging
 
+For December's stable integration and the replacement of automatic startup
+probing, see [acceptance.md](acceptance.md). The commands and startup references
+below describe historical November packaging; they do not authorize deployment.
+
 Linux amd64 only. This is packaging of previously built dependencies, not a new
 dependency build, deployment, or publication. Set
 `TMPDIR=/home/josh/.hermes/cache/scratch` for all build/test commands and containers.
