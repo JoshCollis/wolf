@@ -54,6 +54,8 @@ struct Container {
   std::vector<MountPoint> mounts;
   std::vector<Device> devices;
   std::vector<std::string> env;
+  int init_pid = 0;
+  std::string started_at;
 };
 
 /**

@@ -116,3 +116,9 @@ include(Catch)
 catch_discover_tests(wolftests
         PROPERTIES
         ENVIRONMENT "WOLF_SKIP_WAYLAND_SOCKET_WAIT=TRUE")
+
+option(TEST_CONTROLLER_EXPORT_SMOKE "Build the Xbox descriptor export smoke driver" OFF)
+if (TEST_CONTROLLER_EXPORT_SMOKE AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(controller-export-smoke platforms/linux/controller-export.cpp)
+    target_link_libraries_system(controller-export-smoke PRIVATE wolf::runner)
+endif ()

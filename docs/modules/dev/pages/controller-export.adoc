@@ -1,0 +1,33 @@
+= Host controller descriptor export
+
+On Linux, Wolf can optionally export already-open controller descriptions
+to a trusted host adapter. It is disabled unless
+`WOLF_CONTROLLER_EXPORT_SOCKET` is set. Use a private, root-owned directory,
+for example `/var/lib/wolf/controller-export` (mode `0700`), and set
+`WOLF_CONTROLLER_EXPORT_SOCKET=/var/lib/wolf/controller-export/export.sock`.
+Do not mount the directory into guest desktops or change existing device
+ACLs to enable the exporter.
+
+The root-only Unix `SOCK_SEQPACKET` endpoint accepts a single `WOLFFD1`
+request containing the exact lobby ID, Docker container ID, init PID and
+Docker start time. Example with synthetic values:
+
+[source,text]
+----
+WOLFFD1 12345678-9abc-4def-8123-456789abcdef aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 321 2026-01-01T00:00:00Z
+----
+
+Wolf checks its own runner generation and a sole connected stream. It
+exports only the assigned slot-zero gamepad node and keeps the socket open
+as a revocation watch. A successful response contains
+`WOLFFD1 FAMILY NODE SYSPATH` and 48 descriptors via `SCM_RIGHTS`. They are
+independently opened descriptions: 12 each for blocking/nonblocking read-only
+and read-write use. Close the consumer cohort when that socket closes.
+
+Treat node names and device numbers as discovery metadata. A host adapter
+must block raw device opens and hand consumers only the pinned descriptions.
+Do not reopen a pathname when the descriptor pool runs out or the watch ends.
+The host-specific launch policy and configuration are outside this module.
+
+The optional `TEST_CONTROLLER_EXPORT_SMOKE` CMake target builds the
+`controller-export-smoke` driver with synthetic lobby and runner identifiers.

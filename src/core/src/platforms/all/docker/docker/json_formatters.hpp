@@ -145,6 +145,9 @@ inline docker::Container tag_invoke(value_to_tag<docker::Container>, value const
     hostname = json::value_to<std::string>(obj.at("Config").at("Hostname"));
   }
 
+  const auto &runtime = obj.at("State").as_object();
+  const auto *pid = runtime.if_contains("Pid");
+  const auto *started = runtime.if_contains("StartedAt");
   return docker::Container{.id = json::value_to<std::string>(obj.at("Id")),
                            .name = json::value_to<std::string>(obj.at("Name")),
                            .hostname = hostname,
@@ -153,6 +156,8 @@ inline docker::Container tag_invoke(value_to_tag<docker::Container>, value const
                            .ports = ports,
                            .mounts = mounts,
                            .devices = devices,
-                           .env = env};
+                           .env = env,
+                           .init_pid = pid && pid->is_int64() ? json::value_to<int>(*pid) : 0,
+                           .started_at = started && started->is_string() ? json::value_to<std::string>(*started) : ""};
 }
 } // namespace boost::json

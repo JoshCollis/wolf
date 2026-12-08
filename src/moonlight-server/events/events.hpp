@@ -17,6 +17,7 @@
 #include <immer/vector.hpp>
 #include <moonlight/control.hpp>
 #include <moonlight/data-structures.hpp>
+#include <mutex>
 #include <rfl.hpp>
 #include <rfl/json.hpp>
 #include <state/serialised_config.hpp>
@@ -214,6 +215,8 @@ struct DockerContainerCreated {
   std::string container_id;
   std::string hostname;
   std::string session_id;
+  int init_pid = 0;
+  std::string started_at;
 };
 
 struct DockerContainerStopped {
@@ -227,6 +230,13 @@ using KeyboardTypes = std::variant<input::Keyboard, virtual_display::WaylandKeyb
 using TouchScreenTypes = std::variant<input::TouchScreen, virtual_display::WaylandTouchScreen>;
 using JoypadTypes = std::variant<input::XboxOneJoypad, input::SwitchJoypad, input::PS5Joypad>;
 using JoypadList = immer::map<int /* controller number */, std::shared_ptr<JoypadTypes>>;
+
+struct ControllerExport {
+  // Input, membership, and descriptor acquisition share this lock. The
+  // WolfUI combo can synchronously initiate a leave on the input thread.
+  std::recursive_mutex mutex;
+  std::weak_ptr<JoypadTypes> exported_slot_zero;
+};
 
 enum class ColorRange {
   JPEG,
@@ -458,6 +468,7 @@ struct StreamSession {
       std::make_shared<std::optional<TouchScreenTypes>>(); /* Now added at the start */
 
   std::shared_ptr<immer::atom<JoypadList>> joypads = std::make_shared<immer::atom<JoypadList>>();
+  std::shared_ptr<ControllerExport> controller_export = std::make_shared<ControllerExport>();
 
   /**
    * Bitmask (KEYBOARD_MODIFIERS) of the modifier keys the client is currently physically holding.

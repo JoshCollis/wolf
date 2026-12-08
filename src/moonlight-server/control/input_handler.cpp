@@ -621,6 +621,7 @@ void pen(const PEN_PACKET &pkt, events::StreamSession &session) {
 void controller_arrival(const CONTROLLER_ARRIVAL_PACKET &pkt,
                         events::StreamSession &session,
                         immer::box<std::shared_ptr<ENetPeer>> connected_client) {
+  const std::scoped_lock lock(session.controller_export->mutex);
   auto joypads = session.joypads->load();
   if (joypads->find(pkt.controller_number)) {
     // TODO: should we replace it instead?
@@ -639,6 +640,7 @@ void controller_arrival(const CONTROLLER_ARRIVAL_PACKET &pkt,
 void controller_multi(const CONTROLLER_MULTI_PACKET &pkt,
                       events::StreamSession &session,
                       immer::box<std::shared_ptr<ENetPeer>> connected_client) {
+  const std::scoped_lock lock(session.controller_export->mutex);
   auto joypads = session.joypads->load();
   std::shared_ptr<events::JoypadTypes> selected_pad;
   if (auto joypad = joypads->find(pkt.controller_number)) {
@@ -659,6 +661,8 @@ void controller_multi(const CONTROLLER_MULTI_PACKET &pkt,
 
       // Remove the joypad, this will delete the last reference
       session.joypads->update([&](events::JoypadList joypads) { return joypads.erase(pkt.controller_number); });
+      if (pkt.controller_number == 0 && session.controller_export->exported_slot_zero.lock() == selected_pad)
+        return;
     }
   } else {
     // Old Moonlight doesn't support CONTROLLER_ARRIVAL, we create a default pad when it's first mentioned
@@ -675,6 +679,8 @@ void controller_multi(const CONTROLLER_MULTI_PACKET &pkt,
               pressed_buttons & inputtino::Joypad::RIGHT_BUTTON) {
             session.event_bus->fire_event(immer::box<events::ClientWolfUIComboEvent>{
                 events::ClientWolfUIComboEvent{.session_id = session.session_id}});
+            if (!session.joypads->load()->find(pkt.controller_number))
+              return;
           }
           pad.set_pressed_buttons(pressed_buttons);
           pad.set_stick(inputtino::Joypad::LS, pkt.left_stick_x, pkt.left_stick_y);

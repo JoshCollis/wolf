@@ -213,6 +213,7 @@ jobs:
                 -DBUILD_SHARED_LIBS=${{ matrix.shared }} \
                 -DCATCH_DEVELOPMENT_BUILD=ON \
                 -DTEST_VIRTUAL_INPUT=${{ matrix.test_virtual_input }} \
+                -DTEST_CONTROLLER_EXPORT_SMOKE=ON \
                 -DTEST_DOCKER=${{ matrix.test_docker }} \
                 -DTEST_NVIDIA=${{ matrix.test_nvidia }} \
                 -DTEST_SDL=OFF \
@@ -221,7 +222,7 @@ jobs:
 
       - name: Build tests + lib
         working-directory: ${{runner.workspace}}/build
-        run: ninja -j $(nproc) wolftests
+        run: ninja -j $(nproc) wolftests controller-export-smoke
 
       - name: Run tests
         working-directory: ${{runner.workspace}}/build/tests

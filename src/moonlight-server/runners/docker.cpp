@@ -222,6 +222,8 @@ void RunDocker::run(std::string_view session_id,
           .container_id = container_id,
           .hostname = inspected->hostname,
           .session_id = std::string(session_id),
+          .init_pid = inspected->init_pid,
+          .started_at = inspected->started_at,
       }});
     } else {
       logs::log(logs::warning, "[DOCKER] Unable to inspect container {} for hostname", container_id);

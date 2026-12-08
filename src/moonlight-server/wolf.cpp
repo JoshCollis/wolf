@@ -4,6 +4,7 @@
 #include <boost/asio.hpp>
 #include <chrono>
 #include <control/control.hpp>
+#include <control/controller_export.hpp>
 #include <core/docker.hpp>
 #include <core/gstreamer.hpp>
 #include <csignal>
@@ -188,6 +189,14 @@ void run() {
   auto p_key_file = utils::get_env("WOLF_PRIVATE_KEY_FILE", "key.pem");
   auto p_cert_file = utils::get_env("WOLF_PRIVATE_CERT_FILE", "cert.pem");
   auto local_state = initialize(config_file, p_key_file, p_cert_file);
+  std::shared_ptr<void> controller_exports;
+  if (const auto socket = utils::get_env("WOLF_CONTROLLER_EXPORT_SOCKET")) {
+    try {
+      controller_exports = controller_export::start(local_state, socket);
+    } catch (const std::exception &error) {
+      logs::log(logs::error, "Controller export unavailable: {}", error.what());
+    }
+  }
 
   if (state::allow_unknown_issuer_certs()) {
     logs::log(logs::warning,

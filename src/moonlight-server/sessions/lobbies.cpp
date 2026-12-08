@@ -15,8 +15,9 @@ namespace wolf::core::sessions {
  * like terminating the lobby if it becomes empty or triggering additional events.
  */
 void leave_lobby(const std::shared_ptr<events::EventBusType> &ev_bus,
-                 const events::Lobby &lobby,
-                 const events::StreamSession &session) {
+                  const events::Lobby &lobby,
+                  const events::StreamSession &session) {
+  const std::scoped_lock lock(session.controller_export->mutex);
   logs::log(logs::info, "[LOBBY] Session {} leaving lobby {}", session.session_id, lobby.id);
   // Remove the current session from the lobby list
   lobby.connected_sessions->update([session](const immer::vector<immer::box<std::string>> &connected_sessions) {
@@ -35,7 +36,7 @@ void leave_lobby(const std::shared_ptr<events::EventBusType> &ev_bus,
 
   // Switch over all joypads present in the lobby back into the original session
   events::JoypadList joypads = session.joypads->load();
-  for (auto [_joypad_nr, joypad] : joypads) {
+  for (auto [joypad_nr, joypad] : joypads) {
     // Plug them into original session
     events::PlugDeviceEvent plug_ev{.session_id = std::to_string(session.session_id)};
     std::visit(
@@ -44,7 +45,14 @@ void leave_lobby(const std::shared_ptr<events::EventBusType> &ev_bus,
           plug_ev.udev_hw_db_entries = pad.get_udev_hw_db_entries();
         },
         *joypad);
-    ev_bus->fire_event(immer::box<events::PlugDeviceEvent>(plug_ev));
+    if (joypad_nr == 0 && session.controller_export->exported_slot_zero.lock() == joypad) {
+      // Old host FDs can still read this kernel object. Retire it instead of
+      // routing that same object back to an outside session or another lobby.
+      session.joypads->update([](events::JoypadList current) { return current.erase(0); });
+      session.controller_export->exported_slot_zero.reset();
+    } else {
+      ev_bus->fire_event(immer::box<events::PlugDeviceEvent>(plug_ev));
+    }
     // Unplug them from the current lobby
     ev_bus->fire_event(immer::box<events::UnplugDeviceEvent>{
         events::UnplugDeviceEvent{.session_id = lobby.id,
@@ -209,6 +217,13 @@ setup_lobbies_handlers(const immer::box<state::AppState> &app_state,
         if (!lobby->multi_user && lobby->connected_sessions->load()->size() >= 1) {
           logs::log(logs::error, "[LOBBY] Lobby {} is full", lobby->id);
           join_lobby_event->error_message.get()->set_value("Lobby is full");
+          return;
+        }
+
+        const std::scoped_lock lock(session->controller_export->mutex);
+        if (auto exported = session->controller_export->exported_slot_zero.lock();
+            exported && session->joypads->load()->find(0) && *session->joypads->load()->find(0) == exported) {
+          join_lobby_event->error_message.get()->set_value("leave the exported controller's lobby before joining");
           return;
         }
 
