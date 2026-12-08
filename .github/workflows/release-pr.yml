@@ -11,6 +11,7 @@ permissions:
 
 jobs:
   release-pr:
+    if: github.repository == 'games-on-whales/wolf'
     runs-on: ubuntu-latest
     steps:
       - name: Open or update PR from beta into stable

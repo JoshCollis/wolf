@@ -15,8 +15,8 @@ namespace wolf::core::sessions {
  * like terminating the lobby if it becomes empty or triggering additional events.
  */
 void leave_lobby(const std::shared_ptr<events::EventBusType> &ev_bus,
-                  const events::Lobby &lobby,
-                  const events::StreamSession &session) {
+                 const events::Lobby &lobby,
+                 const events::StreamSession &session) {
   const std::scoped_lock lock(session.controller_export->mutex);
   logs::log(logs::info, "[LOBBY] Session {} leaving lobby {}", session.session_id, lobby.id);
   // Remove the current session from the lobby list

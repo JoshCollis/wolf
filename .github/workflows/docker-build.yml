@@ -22,50 +22,52 @@ concurrency:
 env:
   GPU_DRIVERS_VERSION: 2025.05
   GSTREAMER_VERSION: 1.26.7
+  UPSTREAM_REGISTRY: ghcr.io/games-on-whales
 
 jobs:
   buildx:
     runs-on: ubuntu-latest
+    outputs:
+      registry: ${{ steps.prep.outputs.registry }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # Set derived configuration variables:
-      # - images: images to build (docker and/or github)
-      # - push: if images need to be uploaded to repository (when secrets available)
-      # - has_docker_token
-      # - has_github_token
-      # - cache_from: image tag to use for imported cache
-      # - cache_to: image tag to use for exported cache
-      # - github_server_url: reference to source code repository
       - name: Prepare
         id: prep
+        env:
+          HAS_DOCKER_TOKEN: ${{ github.repository == 'games-on-whales/wolf' && secrets.DOCKERHUB_TOKEN != '' }}
+          HAS_GITHUB_TOKEN: ${{ github.repository == 'games-on-whales/wolf' && secrets.GHCR_TOKEN != '' }}
         run: |
+          REGISTRY="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
           IMAGES=""
-          PUSH=false
-          REGISTRY_IMAGE="ghcr.io/${{ github.repository_owner }}/wolf"
-          if [ -n "${{ secrets.DOCKERHUB_TOKEN }}" ]; then
+          if [ "$HAS_DOCKER_TOKEN" = true ]; then
             IMAGES="gameonwhales/wolf"
-            PUSH=true
-            echo "has_docker_token=true" >> $GITHUB_OUTPUT
           fi
-          if [ -n "${{ secrets.GHCR_TOKEN }}" ]; then
-            if [ "$IMAGES" = "" ]; then
-              IMAGES="${REGISTRY_IMAGE}"
-            else
-              IMAGES="$IMAGES,${REGISTRY_IMAGE}"
-            fi
-            PUSH=true
-            echo "has_github_token=true" >> $GITHUB_OUTPUT
-            echo "cache_from=type=registry,ref=${REGISTRY_IMAGE}:buildcache" >> $GITHUB_OUTPUT
-            echo "cache_to=type=registry,ref=${REGISTRY_IMAGE}:buildcache,mode=max" >> $GITHUB_OUTPUT
-          else
-            echo "cache_from=type=registry,ref=${REGISTRY_IMAGE}:buildcache" >> $GITHUB_OUTPUT
-            echo "cache_to=" >> $GITHUB_OUTPUT
+          CACHE_TO=""
+          if [ "$HAS_GITHUB_TOKEN" = true ]; then
+            IMAGES="${IMAGES:+$IMAGES,}$REGISTRY/wolf"
+            CACHE_TO="type=registry,ref=$REGISTRY/wolf:buildcache,mode=max"
           fi
-          echo "images=${IMAGES}" >> $GITHUB_OUTPUT
-          echo "push=${PUSH}" >> $GITHUB_OUTPUT
-          echo "github_server_url=${GITHUB_SERVER_URL}" >> $GITHUB_OUTPUT
+          PUSH=true
+          if [ -z "$IMAGES" ]; then
+            # The local image still needs a tag for the smoke test.
+            IMAGES="$REGISTRY/wolf"
+            PUSH=false
+          fi
+          PUSH_BASES=false
+          if [ "$HAS_DOCKER_TOKEN" = true ] && [ "$HAS_GITHUB_TOKEN" = true ]; then
+            PUSH_BASES=true
+          fi
+          {
+            echo "registry=$REGISTRY"
+            echo "images=$IMAGES"
+            echo "push=$PUSH"
+            echo "push_bases=$PUSH_BASES"
+            echo "has_docker_token=$HAS_DOCKER_TOKEN"
+            echo "has_github_token=$HAS_GITHUB_TOKEN"
+            echo "cache_to=$CACHE_TO"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Docker meta
         id: meta
@@ -85,14 +87,14 @@ jobs:
           flavor: latest=false # let's not produce a :latest tag
 
       - name: Set up Docker Buildx
+        id: buildx
         uses: docker/setup-buildx-action@v4
         with:
-          install: true
           version: latest
           driver-opts: image=moby/buildkit:v0.34.0
 
       - name: Login to DockerHub
-        if: steps.prep.outputs.has_docker_token != '' # secrets not available in PRs
+        if: steps.prep.outputs.has_docker_token == 'true'
         uses: docker/login-action@v4
         with:
           username: abeltramo
@@ -100,28 +102,30 @@ jobs:
 
 
       - name: Login to GitHub Container Registry
-        if: steps.prep.outputs.has_github_token != '' # secrets not available in PRs
+        if: steps.prep.outputs.has_github_token == 'true'
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.repository_owner }}
           password: ${{ secrets.GHCR_TOKEN }}
 
+      # Without registry credentials, still check both base Dockerfiles and
+      # use the published upstream base images for the downstream builds.
       - name: Build GPU Drivers
         uses: docker/build-push-action@v7
         with:
           builder: ${{ steps.buildx.outputs.name }}
           context: docker/
           file: docker/gpu-drivers.Dockerfile
-          push: true
-          tags: ghcr.io/${{ github.repository_owner }}/gpu-drivers:${{ env.GPU_DRIVERS_VERSION }},gameonwhales/gpu-drivers:${{ env.GPU_DRIVERS_VERSION }}
+          push: ${{ steps.prep.outputs.push_bases }}
+          tags: ${{ steps.prep.outputs.registry }}/gpu-drivers:${{ env.GPU_DRIVERS_VERSION }},gameonwhales/gpu-drivers:${{ env.GPU_DRIVERS_VERSION }}
           # No provenance/SBOM attestations on base images: they embed a
           # per-run invocation ID, which changes the manifest list digest on
           # every run and invalidates the downstream FROM cache chain.
           provenance: false
           sbom: false
-          cache-from: type=registry,ref=ghcr.io/${{ github.repository_owner }}/gpu-drivers:buildcache
-          cache-to: type=registry,ref=ghcr.io/${{ github.repository_owner }}/gpu-drivers:buildcache,mode=max
+          cache-from: type=registry,ref=${{ env.UPSTREAM_REGISTRY }}/gpu-drivers:buildcache
+          cache-to: ${{ steps.prep.outputs.push_bases == 'true' && format('type=registry,ref={0}/gpu-drivers:buildcache,mode=max', steps.prep.outputs.registry) || '' }}
 
       - name: Build Gstreamer
         uses: docker/build-push-action@v7
@@ -129,15 +133,15 @@ jobs:
           builder: ${{ steps.buildx.outputs.name }}
           context: docker/
           file: docker/gstreamer.Dockerfile
-          push: true
+          push: ${{ steps.prep.outputs.push_bases }}
           build-args: |
             GSTREAMER_VERSION=${{ env.GSTREAMER_VERSION }}
-            BASE_IMAGE=ghcr.io/${{ github.repository_owner }}/gpu-drivers:${{ env.GPU_DRIVERS_VERSION }}
-          tags: ghcr.io/${{ github.repository_owner }}/gstreamer:${{ env.GSTREAMER_VERSION }},gameonwhales/gstreamer:${{ env.GSTREAMER_VERSION }}
+            BASE_IMAGE=${{ env.UPSTREAM_REGISTRY }}/gpu-drivers:${{ env.GPU_DRIVERS_VERSION }}
+          tags: ${{ steps.prep.outputs.registry }}/gstreamer:${{ env.GSTREAMER_VERSION }},gameonwhales/gstreamer:${{ env.GSTREAMER_VERSION }}
           provenance: false
           sbom: false
-          cache-from: type=registry,ref=ghcr.io/${{ github.repository_owner }}/gstreamer:buildcache
-          cache-to: type=registry,ref=ghcr.io/${{ github.repository_owner }}/gstreamer:buildcache,mode=max
+          cache-from: type=registry,ref=${{ env.UPSTREAM_REGISTRY }}/gstreamer:buildcache
+          cache-to: ${{ steps.prep.outputs.push_bases == 'true' && format('type=registry,ref={0}/gstreamer:buildcache,mode=max', steps.prep.outputs.registry) || '' }}
 
       - name: Build Wolf
         uses: docker/build-push-action@v7
@@ -146,24 +150,28 @@ jobs:
           context: .
           file: docker/wolf.Dockerfile
           push: ${{ steps.prep.outputs.push }}
+          load: ${{ steps.prep.outputs.push != 'true' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
-            BASE_IMAGE=ghcr.io/${{ github.repository_owner }}/gstreamer:${{ env.GSTREAMER_VERSION }}
-            IMAGE_SOURCE=${{ steps.prep.outputs.github_server_url }}/${{ github.repository }}
-          cache-from: ${{ steps.prep.outputs.cache_from }}
+            BASE_IMAGE=${{ env.UPSTREAM_REGISTRY }}/gstreamer:${{ env.GSTREAMER_VERSION }}
+            IMAGE_SOURCE=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=registry,ref=${{ env.UPSTREAM_REGISTRY }}/wolf:buildcache
           cache-to: ${{ steps.prep.outputs.cache_to }}
 
-      # Smoke-test the image we just pushed: binaries, dynamic linking,
+      # Smoke-test the built image: binaries, dynamic linking,
       # compositor plugin + software encoder, embedded PulseAudio, and a full
       # entrypoint boot under supervisord. GPU-dependent elements are not
       # checked (no GPU on CI runners).
       - name: Smoke test image
-        if: steps.prep.outputs.push == 'true'
+        env:
+          TAG: ${{ fromJSON(steps.meta.outputs.json).tags[0] }}
+          PUSHED: ${{ steps.prep.outputs.push }}
         run: |
-          TAG='${{ fromJSON(steps.meta.outputs.json).tags[0] }}'
           echo "==> Smoke testing $TAG"
-          docker pull "$TAG"
+          if [ "$PUSHED" = true ]; then
+            docker pull "$TAG"
+          fi
           docker run --rm --entrypoint "" \
             -v "$(pwd)/docker/smoke-test.sh:/smoke.sh:ro" \
             "$TAG" bash /smoke.sh
@@ -175,20 +183,12 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Login to GitHub Container Registry
-        if: steps.prep.outputs.has_github_token != '' # secrets not available in PRs
-        uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.repository_owner }}
-          password: ${{ secrets.GHCR_TOKEN }}
-
       - name: Run tests in devcontainer
         uses: devcontainers/ci@v0.3
         with:
           imageTag: devcontainer
-          imageName: ghcr.io/${{ github.repository_owner }}/wolf
-          cacheFrom: ghcr.io/${{ github.repository_owner }}/wolf:buildcache
+          imageName: ${{ needs.buildx.outputs.registry }}/wolf
+          cacheFrom: ${{ env.UPSTREAM_REGISTRY }}/wolf:buildcache
           push: never
           # TODO:
           # runCmd: |

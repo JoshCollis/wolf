@@ -3,6 +3,7 @@ name: Repo Mirror
 on: [ push ]
 jobs:
   codeberg:
+    if: github.repository == 'games-on-whales/wolf'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
