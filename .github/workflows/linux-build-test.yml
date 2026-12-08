@@ -154,7 +154,7 @@ jobs:
               libicu-dev \
               libboost-locale-dev libboost-thread-dev libboost-filesystem-dev libboost-log-dev libboost-stacktrace-dev libboost-container-dev libboost-json-dev \
               libssl-dev \
-              libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+              libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-bad \
               libwayland-dev libwayland-server0 wayland-protocols libinput-dev libxkbcommon-dev libgbm-dev \
               libcurl4-openssl-dev \
               libpulse-dev \
@@ -186,6 +186,9 @@ jobs:
         run: |
           sudo modprobe uinput
           sudo modprobe uhid
+          # Bind DualSense devices to the PlayStation driver from the first test.
+          sudo modprobe hid-playstation
+          sudo modprobe joydev
           sudo tee /etc/udev/rules.d/99-wolf-ci.rules <<'RULES'
           KERNEL=="uinput", SUBSYSTEM=="misc", MODE="0666", OPTIONS+="static_node=uinput"
           KERNEL=="uhid", MODE="0666"

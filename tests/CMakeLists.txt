@@ -14,6 +14,11 @@ project(wolftests CXX C)
 # Tests need to be added as executables first
 add_executable(wolftests main.cpp)
 
+if (TARGET gstdmabufisolate)
+    add_dependencies(wolftests gstdmabufisolate)
+    target_compile_definitions(wolftests PRIVATE WOLF_DMABUF_ISOLATE_PLUGIN="$<TARGET_FILE:gstdmabufisolate>")
+endif ()
+
 set(SRC_LIST
         main.cpp
         testControl.cpp

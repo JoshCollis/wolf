@@ -386,8 +386,15 @@ TEST_CASE("SDR Main10 negotiation preserves SDR and 8-bit fallback", "[RTSP][SDR
     REQUIRE(pipeline.starts_with(
         "fakesrc ! dmabufisolate ! capssetter caps=\"video/x-raw,colorimetry=2:3:7:1\" ! vapostproc ! "
         "video/x-raw(memory:VAMemory),format=P010_10LE,colorimetry=2:3:7:1 ! vah265enc"));
-    auto context = gst_parse_context_new();
     GError *error = nullptr;
+#ifdef WOLF_DMABUF_ISOLATE_PLUGIN
+    auto plugin = gst_plugin_load_file(WOLF_DMABUF_ISOLATE_PLUGIN, &error);
+    INFO((error ? error->message : "No DMABuf plugin load error"));
+    g_clear_error(&error);
+    REQUIRE(plugin);
+    gst_object_unref(plugin);
+#endif
+    auto context = gst_parse_context_new();
     auto parsed = gst_parse_launch_full(pipeline.c_str(), context, GST_PARSE_FLAG_NONE, &error);
     REQUIRE(parsed);
     auto consumers = gst_bin_iterate_all_by_element_factory_name(GST_BIN(parsed), "dmabufisolate");

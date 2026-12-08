@@ -51,7 +51,9 @@ RUN <<_GST_WAYLAND_DISPLAY
     git checkout "$GST_WAYLAND_COMMIT"
     # Pinned because it can cause issues when RUST_VERSION isn't the absolute latest
     cargo install cargo-c@0.10.23 --locked
-    cargo cinstall --locked -p gst-plugin-wayland-display --features="cuda" --prefix=/usr/local/lib/x86_64-linux-gnu/ --libdir=/usr/local/lib/x86_64-linux-gnu/gstreamer-1.0
+    # 016b4fc does not forward the plugin's cuda feature to the core crate.
+    cargo cinstall --locked -p gst-plugin-wayland-display --features=cuda,wayland-display-core/cuda \
+      --prefix=/usr/local/lib/x86_64-linux-gnu/ --libdir=/usr/local/lib/x86_64-linux-gnu/gstreamer-1.0
 _GST_WAYLAND_DISPLAY
 
 FROM wolf-build-env AS wolf-builder
