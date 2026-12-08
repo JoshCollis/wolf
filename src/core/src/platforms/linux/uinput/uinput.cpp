@@ -4,27 +4,18 @@
 namespace wolf::core::input {
 
 std::vector<inputtino::libevdev_event_ptr> fetch_events(const libevdev_ptr &dev, int max_events) {
-  std::vector<inputtino::libevdev_event_ptr> events = {};
-  input_event evt = {};
-  int read_events = 1;
-  int ret = libevdev_next_event(dev.get(), LIBEVDEV_READ_FLAG_NORMAL, &evt);
-  if (ret == LIBEVDEV_READ_STATUS_SUCCESS) { // In normal mode libevdev_next_event returns SUCCESS and returns the event
-    events.push_back(std::make_shared<input_event>(evt));
-  }
-  // If the current event is an EV_SYN SYN_DROPPED event, libevdev_next_event returns LIBEVDEV_READ_STATUS_SYNC and ev
-  // is set to the EV_SYN event The caller should now call this function with the LIBEVDEV_READ_FLAG_SYNC flag set, to
-  // get the set of events that make up the device state delta libevdev_next_event returns LIBEVDEV_READ_STATUS_SYNC for
-  // each event part of that delta, until it returns -EAGAIN once all events have been synced
-  while (ret >= 0 && read_events < max_events) {
-    if (ret == LIBEVDEV_READ_STATUS_SYNC) {
-      ret = libevdev_next_event(dev.get(), LIBEVDEV_READ_FLAG_SYNC, &evt);
-    } else if (ret == LIBEVDEV_READ_STATUS_SUCCESS) {
-      ret = libevdev_next_event(dev.get(), LIBEVDEV_READ_FLAG_NORMAL, &evt);
-    }
-    if (evt.type != EV_SYN) { // We want to return all events apart from EV_SYN
+  std::vector<inputtino::libevdev_event_ptr> events;
+  auto flags = LIBEVDEV_READ_FLAG_NORMAL;
+  for (int read_events = 0; read_events < max_events; ++read_events) {
+    input_event evt{};
+    const auto status = libevdev_next_event(dev.get(), flags, &evt);
+    if (status < 0)
+      break;
+
+    // After SYN_DROPPED, read the device state delta in sync mode.
+    flags = status == LIBEVDEV_READ_STATUS_SYNC ? LIBEVDEV_READ_FLAG_SYNC : LIBEVDEV_READ_FLAG_NORMAL;
+    if (evt.type != EV_SYN)
       events.push_back(std::make_shared<input_event>(evt));
-    }
-    read_events++;
   }
   return events;
 }
