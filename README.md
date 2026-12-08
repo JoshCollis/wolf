@@ -32,6 +32,9 @@ Try out [Sunshine](https://github.com/LizardByte/Sunshine)!
 
 Want to give it a spin? [Checkout our docs](https://games-on-whales.github.io/wolf/stable/)!
 
+The optional [Wolf host launcher](host/wolf-host-launcher/) runs host
+applications against a Wolf-managed Plasma desktop.
+
 [![Youtube video preview](https://github.com/games-on-whales/wolf/blob/stable/docs/modules/ROOT/images/introduction-video.png?raw=true)](https://www.youtube.com/watch?v=z5jzLIUH6rA)
 
 ## Acknowledgements

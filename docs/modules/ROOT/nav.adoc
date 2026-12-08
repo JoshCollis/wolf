@@ -14,6 +14,7 @@
 * Developer guide
 ** xref:dev:how-it-works.adoc[]
 ** xref:dev:lobbies.adoc[]
+** xref:dev:controller-export.adoc[]
 ** xref:dev:manual_build.adoc[]
 ** xref:dev:release-process.adoc[]
 ** xref:dev:api.adoc[]

@@ -1,0 +1,26 @@
+{
+  "example": {
+    "source": "/srv/example/guest-home",
+    "marker": ".local/state/wolf-host-launcher/request",
+    "guest_home": "/home/example",
+    "uid": 12345,
+    "gid": 12345,
+    "kwin_runtime": "/run/example/compositor",
+    "plasma_runtime": "/run/user/12345",
+    "pulse_socket": "/run/example/compositor/pulse-socket",
+    "argv": ["/usr/bin/example-app", "--foreground"],
+    "required_directories": ["/srv/example/application-home"],
+    "private_directories": ["/srv/example/application-home/config"],
+    "environment": {
+      "HOME": "/srv/example/application-home",
+      "XDG_CONFIG_HOME": "/srv/example/application-home/config",
+      "XDG_CURRENT_DESKTOP": "KDE"
+    },
+    "controller": {
+      "socket": "/run/example/controller/export.sock",
+      "wolf_container": "example-wolf",
+      "wolf_executable": "/wolf/wolf",
+      "drm_devices": []
+    }
+  }
+}

@@ -27,7 +27,9 @@ and read-write use. Close the consumer cohort when that socket closes.
 Treat node names and device numbers as discovery metadata. A host adapter
 must block raw device opens and hand consumers only the pinned descriptions.
 Do not reopen a pathname when the descriptor pool runs out or the watch ends.
-The host-specific launch policy and configuration are outside this module.
+The optional Wolf host launcher (`host/wolf-host-launcher` in the source tree)
+installs separately on the Linux host and consumes this protocol. The
+application, profile mapping and host paths are configured at installation.
 
 The optional `TEST_CONTROLLER_EXPORT_SMOKE` CMake target builds the
 `controller-export-smoke` driver with synthetic lobby and runner identifiers.

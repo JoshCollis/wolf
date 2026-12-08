@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch the Wolf host launch marker for %i
+
+[Path]
+# Supply PathExists= in a private drop-in for each instance.
+TriggerLimitIntervalSec=60
+TriggerLimitBurst=5
+
+[Install]
+WantedBy=multi-user.target

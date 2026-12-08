@@ -1,0 +1,17 @@
+[Unit]
+Description=Dispatch a Wolf host launch for %i
+After=docker.service
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+RuntimeDirectory=wolf-host-launcher/%i
+RuntimeDirectoryMode=0700
+ExecStart=/usr/local/libexec/wolf-host-launcher/dispatch.py %i
