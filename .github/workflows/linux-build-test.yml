@@ -1,6 +1,12 @@
 name: Linux build and test
 
 on:
+  workflow_call:
+    inputs:
+      personal_image_checks:
+        description: Run the existing gates for the personal image pipeline, including same-repository PRs.
+        type: boolean
+        default: false
   push:
     paths-ignore:
       - "docs/**"
@@ -16,7 +22,7 @@ env:
 jobs:
   # Build the Rust-based libgstwaylanddisplay for both architectures
   build-gst-wayland:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.event.pull_request.base.repo.full_name
+    if: inputs.personal_image_checks || github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.event.pull_request.base.repo.full_name
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -72,7 +78,7 @@ jobs:
 
   # Now run the actual test suite
   test:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.event.pull_request.base.repo.full_name
+    if: inputs.personal_image_checks || github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.event.pull_request.base.repo.full_name
     runs-on: ${{ matrix.runner }}
     needs: build-gst-wayland
     timeout-minutes: 30
