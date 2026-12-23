@@ -1,0 +1,111 @@
+name: Personal Wolf image
+
+on:
+  push:
+    branches: [main, ci/personal-ghcr]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+  # Schedules run only from GitHub's default branch. For this fork, main is
+  # the maintained downstream branch; do not mirror or publish inherited beta.
+  schedule:
+    - cron: '13 4 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: personal-wolf-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    if: github.repository == 'JoshCollis/wolf'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/personal-image-checks.yml
+    with:
+      export_for_publish: true
+
+  publish:
+    needs: checks
+    if: github.repository == 'JoshCollis/wolf' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/joshcollis/wolf
+      TEST_IMAGE: wolf-personal:tested
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: personal-wolf-tested-image
+
+      - name: Verify and load the exact tested image
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha256sum -c tested-image.tar.gz.sha256
+          docker load --input tested-image.tar.gz
+          test "$(docker image inspect "$TEST_IMAGE" --format '{{.Id}}')" = "$(cat tested-image.id)"
+          test "$(docker image inspect "$TEST_IMAGE" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$GITHUB_SHA"
+          test "$(docker image inspect "$TEST_IMAGE" --format '{{index .Config.Labels "org.opencontainers.image.source"}}')" = "https://github.com/JoshCollis/wolf"
+
+      - name: Verify source is still maintained main
+        id: current
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tip=$(gh api repos/JoshCollis/wolf/git/ref/heads/main --jq .object.sha)
+          if [[ "$tip" == "$GITHUB_SHA" ]]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "Superseded by main $tip; this run will not publish." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Log in to personal GHCR
+        if: steps.current.outputs.publish == 'true'
+        uses: docker/login-action@74a5d142397b4f367a81961eba4e8cd7edddf772 # v3.4.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ github.token }}
+
+      - name: Publish the tested image to personal GHCR
+        if: steps.current.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Rebuilds can change dependencies without changing source; include
+          # the run/attempt so the SHA tag identifies one immutable build.
+          tag="sha-$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          docker tag "$TEST_IMAGE" "$IMAGE:$tag"
+          docker push "$IMAGE:$tag"
+          # Read the published immutable tag back and compare the actual image
+          # config digest with the local tested ID, not just a successful push.
+          docker pull --platform linux/amd64 "$IMAGE:$tag"
+          test "$(docker image inspect "$IMAGE:$tag" --format '{{.Id}}')" = "$(cat tested-image.id)"
+          tip=$(gh api repos/JoshCollis/wolf/git/ref/heads/main --jq .object.sha)
+          if [[ "$tip" != "$GITHUB_SHA" ]]; then
+            echo "Published tested immutable tag $IMAGE:$tag; main moved to $tip, so the mutable tag was not changed." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          docker tag "$TEST_IMAGE" "$IMAGE:main"
+          docker push "$IMAGE:main"
+          immutable_manifest=$(docker buildx imagetools inspect "$IMAGE:$tag" --format '{{.Manifest.Digest}}')
+          main_manifest=$(docker buildx imagetools inspect "$IMAGE:main" --format '{{.Manifest.Digest}}')
+          test "$immutable_manifest" = "$main_manifest"
+          [[ "$immutable_manifest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          {
+            echo "Published personal Wolf image: $IMAGE:main"
+            echo "Immutable run tag: $IMAGE:$tag"
+            echo "Registry manifest: $immutable_manifest"
+            echo "No Wolf host or running session was changed."
+          } >> "$GITHUB_STEP_SUMMARY"

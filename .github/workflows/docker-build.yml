@@ -25,7 +25,16 @@ env:
   UPSTREAM_REGISTRY: ghcr.io/games-on-whales
 
 jobs:
+  # The registered workflow can manually exercise the exact read-only personal
+  # image checks before the new scheduled publisher reaches the default branch.
+  personal-image-checks:
+    if: github.repository == 'JoshCollis/wolf' && github.ref == 'refs/heads/ci/personal-ghcr' && github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/personal-image-checks.yml
+
   buildx:
+    if: ${{ !(github.repository == 'JoshCollis/wolf' && github.ref == 'refs/heads/ci/personal-ghcr' && github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     outputs:
       registry: ${{ steps.prep.outputs.registry }}
