@@ -29,9 +29,9 @@ GHCR package. No package visibility settings are changed here.
 
 The recurring schedule is Monday 04:13 UTC. GitHub only runs scheduled
 workflows from its default branch and requires a workflow file on the default
-branch for manual dispatch. The fork must use maintained `main` as its default
-branch for these triggers to become active. A main push can build and publish
-without that setting. Do not copy the workflow to inherited beta or rewrite
+branch for manual dispatch. The fork uses the maintained `main` as its default branch, verified on
+2026-12-23. This enables the recurring and manual workflows once this workflow
+is merged into main. A main push can also build and publish. Do not copy the workflow to inherited beta or rewrite
 branch history to work around GitHub's default-branch requirement.
 
 The smoke checks verify boot, binaries, dynamic libraries, software codecs,
