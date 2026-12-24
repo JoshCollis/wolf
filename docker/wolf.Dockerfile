@@ -1,17 +1,23 @@
-ARG BASE_IMAGE=ghcr.io/games-on-whales/gstreamer:1.26.7
+ARG BASE_IMAGE=ghcr.io/games-on-whales/gstreamer:1.28.4
 ########################################################
 FROM $BASE_IMAGE AS wolf-build-env
 
 # Override together with BASE_IMAGE for the optional SDR Main10 build.
-ARG GST_WAYLAND_COMMIT=016b4fc
+ARG GST_WAYLAND_COMMIT=bad0b4d
+ARG GST_INTERPIPE_REV=0c454917cb3cf4f2b2f2729f5f72a4dee072c7c9
 ARG BUILD_JOBS=4
 ARG CCACHE_ID=wolf
 ENV CARGO_BUILD_JOBS=$BUILD_JOBS
 
-RUN dnf install -y \
+# Wolf build dependencies (mesa-vulkan-drivers excluded: the mesa packages
+# recommend the stock Vulkan ICDs as a weak dependency, which file-conflict
+# with mesa-vulkan-drivers-freeworld from the gpu-drivers base image)
+RUN dnf install -y --exclude=mesa-vulkan-drivers \
     curl \
     ca-certificates \
     ninja-build \
+    meson \
+    make \
     cmake \
     pkg-config \
     ccache \
@@ -31,7 +37,29 @@ RUN dnf install -y \
     libdrm-devel \
     pciutils-devel \
     glib2-devel mesa-libEGL-devel mesa-libGLES-devel libglvnd-devel \
+    vulkan-headers \
     && dnf clean all
+
+# The official GStreamer base contains an interpipe revision with a caps
+# lifetime race during listener removal. Rebuild only that pinned plugin with
+# the reviewed downstream patch against the base's exact GStreamer libraries.
+COPY docker/patches/gst-interpipe-caps-lock.patch /tmp/wolf-interpipe-caps-lock.patch
+RUN <<_GST_INTERPIPE
+    #!/bin/bash
+    set -euo pipefail
+    export PKG_CONFIG_PATH=/usr/local/lib64/pkgconfig:/usr/local/lib/pkgconfig
+    cd /tmp
+    git init wolf-gst-interpipe
+    cd wolf-gst-interpipe
+    git fetch --depth 1 https://github.com/games-on-whales/gst-interpipe.git "$GST_INTERPIPE_REV"
+    git checkout FETCH_HEAD
+    test "$(git rev-parse HEAD)" = "$GST_INTERPIPE_REV"
+    git apply --check /tmp/wolf-interpipe-caps-lock.patch
+    git apply /tmp/wolf-interpipe-caps-lock.patch
+    meson setup build --buildtype=release -Denable-gtk-doc=false --prefix=/usr/local --libdir=lib64
+    meson compile -C build -j "$BUILD_JOBS"
+    cp build/gst/interpipe/libgstinterpipe.so /tmp/wolf-libgstinterpipe.so
+_GST_INTERPIPE
 
 ## Install Rust in order to build our custom compositor
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
@@ -51,7 +79,7 @@ RUN <<_GST_WAYLAND_DISPLAY
     git checkout "$GST_WAYLAND_COMMIT"
     # Pinned because it can cause issues when RUST_VERSION isn't the absolute latest
     cargo install cargo-c@0.10.23 --locked
-    # 016b4fc does not forward the plugin's cuda feature to the core crate.
+    # Keep explicit CUDA support for the plugin and its core crate.
     cargo cinstall --locked -p gst-plugin-wayland-display --features=cuda,wayland-display-core/cuda \
       --prefix=/usr/local/lib/x86_64-linux-gnu/ --libdir=/usr/local/lib/x86_64-linux-gnu/gstreamer-1.0
 _GST_WAYLAND_DISPLAY
@@ -61,26 +89,28 @@ COPY . /wolf/
 WORKDIR /wolf
 
 ENV CCACHE_DIR=/cache/ccache
-ENV CMAKE_BUILD_DIR=/cache/cmake-build
+# The Makefile is the single source of truth for build/test commands (shared
+# with CI and the Nix devShell). Image-specific knobs only: static link,
+# no test suite, statically linked Boost and a clang-only warning suppression.
 RUN --mount=type=cache,id=${CCACHE_ID},target=/cache/ccache \
-    cmake -B$CMAKE_BUILD_DIR \
-    -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-    -DCMAKE_CXX_STANDARD=20 \
-    -DCMAKE_CXX_EXTENSIONS=OFF \
-    -DCMAKE_CXX_FLAGS="-Wno-missing-template-arg-list-after-template-kw" \
-    -DBUILD_SHARED_LIBS=OFF \
-    -DBoost_USE_STATIC_LIBS=ON \
-    -DBUILD_FAKE_UDEV_CLI=ON \
-    -DBUILD_TESTING=OFF \
-    -G Ninja && \
-    ninja -j "$BUILD_JOBS" -C $CMAKE_BUILD_DIR wolf && \
-    ninja -j "$BUILD_JOBS" -C $CMAKE_BUILD_DIR fake-udev gstdmabufisolate && \
+    make build BUILD_DIR=/cache/cmake-build NINJA="ninja -j $BUILD_JOBS" \
+      SHARED=OFF TESTING=OFF \
+      FAKE_UDEV_STATIC=ON \
+      CXX_FLAGS="-Wno-missing-template-arg-list-after-template-kw" \
+      CMAKE_ARGS="-DBoost_USE_STATIC_LIBS=ON" && \
+    ninja -j "$BUILD_JOBS" -C /cache/cmake-build gstdmabufisolate && \
     # We have to copy out the built executables because this will only be available inside the buildkit cache
-    cp $CMAKE_BUILD_DIR/src/moonlight-server/wolf /wolf/wolf && \
-    cp $CMAKE_BUILD_DIR/src/fake-udev/fake-udev /wolf/fake-udev
+    cp /cache/cmake-build/src/moonlight-server/wolf /wolf/wolf && \
+    cp /cache/cmake-build/src/fake-udev/fake-udev /wolf/fake-udev
 
 ########################################################
 FROM $BASE_IMAGE AS runner
+
+# Preserve the legacy Intel VA driver even when the published GStreamer base
+# predates the corresponding gpu-drivers recipe. Use the existing RPM Fusion
+# repository and avoid pulling in unrelated Mesa weak dependencies.
+RUN dnf install -y --setopt=install_weak_deps=False --exclude=mesa-vulkan-drivers \
+    libva-intel-driver && dnf clean all
 
 # Wolf runtime dependencies
 RUN dnf install -y \
@@ -95,10 +125,14 @@ RUN dnf install -y \
     libunwind \
     && dnf clean all
 
-# gst-plugin-wayland runtime dependencies
-RUN dnf install -y \
+# gst-plugin-wayland runtime dependencies. The Vulkan ICDs (RADV/ANV with
+# H.264/HEVC encode) come from mesa-vulkan-drivers-freeworld in the gpu-drivers
+# base image; only the loader is needed here, and the stock drivers must stay
+# excluded (weak dep of the mesa packages, conflicts with freeworld).
+RUN dnf install -y --exclude=mesa-vulkan-drivers \
     libwayland-server libinput libxkbcommon mesa-libgbm \
     libglvnd mesa-libGL mesa-libEGL mesa-libGLES xorg-x11-server-Xwayland hwdata \
+    vulkan-loader \
     && dnf clean all
 
 # Embedded PulseAudio: Wolf runs its own PulseAudio server inside this container
@@ -121,6 +155,7 @@ COPY docker/supervisord.conf /etc/supervisord.conf
 ENV GST_PLUGIN_PATH=/usr/local/lib64/gstreamer-1.0:/usr/local/lib/x86_64-linux-gnu/gstreamer-1.0
 # Copying out our custom compositor from the build stage
 COPY --from=wolf-builder /usr/local/lib/x86_64-linux-gnu/gstreamer-1.0/* /usr/local/lib/x86_64-linux-gnu/gstreamer-1.0/
+COPY --from=wolf-build-env /tmp/wolf-libgstinterpipe.so /usr/local/lib64/gstreamer-1.0/libgstinterpipe.so
 # Rebuild the loader cache now that the compositor libs are in place
 RUN ldconfig
 
@@ -142,7 +177,8 @@ COPY --from=wolf-builder /cache/cmake-build/src/gst-dmabuf-isolate/libgstdmabufi
 COPY src/gst-dmabuf-isolate/ /usr/share/wolf-build/dmabufisolate/
 COPY scripts/sdr10-validate.py /usr/share/wolf-build/sdr10-validate.py
 RUN sha256sum /wolf/wolf /wolf/fake-udev \
-    /usr/local/lib64/gstreamer-1.0/libgstdmabufisolate.so > /usr/share/wolf-build/SHA256SUMS
+    /usr/local/lib64/gstreamer-1.0/libgstdmabufisolate.so \
+    /usr/local/lib64/gstreamer-1.0/libgstinterpipe.so > /usr/share/wolf-build/SHA256SUMS
 
 ENV GST_GL_API=gles2 \
     GST_GL_PLATFORM=egl \

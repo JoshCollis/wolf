@@ -10,4 +10,6 @@
 !docker/startup.sh
 !docker/supervisord.conf
 !docker/patches/gstreamer-va-hevc-color.patch
+!docker/patches/gst-interpipe-caps-lock.patch
 !scripts/sdr10-validate.py
+!Makefile

@@ -1,0 +1,128 @@
+diff --git a/gst/interpipe/gstinterpipesink.c b/gst/interpipe/gstinterpipesink.c
+index 4e0acfc..db8fdb5 100644
+--- a/gst/interpipe/gstinterpipesink.c
++++ b/gst/interpipe/gstinterpipesink.c
+@@ -416,8 +416,7 @@ gst_inter_pipe_sink_get_caps (GstBaseSink * base, GstCaps * filter)
+   GstInterPipeSink *sink;
+   GstInterPipeIListener *listener;
+   GHashTable *listeners;
+-  GstCaps *pre_filter;
+-  GstCaps *intercept_caps;
++  GstCaps *intercept_caps = NULL;
+   GList *listeners_list = NULL;
+   GList *l = NULL;
+
+@@ -436,8 +435,9 @@ gst_inter_pipe_sink_get_caps (GstBaseSink * base, GstCaps * filter)
+   /* Find the intersection of all the listeners */
+   g_hash_table_foreach (listeners, gst_inter_pipe_sink_intersect_listener_caps,
+       sink);
+-  g_mutex_unlock (&sink->listeners_mutex);
+
++  /* The last listener can leave on another streaming thread and unref
++   * caps_negotiated. Keep its ownership protected through intersection. */
+   if (!sink->caps_negotiated || gst_caps_is_empty (sink->caps_negotiated)) {
+     GST_ERROR_OBJECT (sink,
+         "Failed to obtain an intersection between listener caps");
+@@ -448,9 +448,8 @@ gst_inter_pipe_sink_get_caps (GstBaseSink * base, GstCaps * filter)
+       sink->caps_negotiated);
+
+   /* Take into account upsream caps suggestion */
+-  pre_filter = sink->caps_negotiated;
+   intercept_caps =
+-      gst_inter_pipe_sink_caps_intersect (pre_filter, filter);
++      gst_inter_pipe_sink_caps_intersect (sink->caps_negotiated, filter);
+
+   GST_INFO_OBJECT (sink, "Filtered caps: %" GST_PTR_FORMAT,
+       intercept_caps);
+@@ -461,6 +460,7 @@ gst_inter_pipe_sink_get_caps (GstBaseSink * base, GstCaps * filter)
+     goto nointersection;
+   }
+
++  g_mutex_unlock (&sink->listeners_mutex);
+   return intercept_caps;
+
+ nolisteners:
+@@ -471,20 +471,24 @@ nolisteners:
+
+ nointersection:
+   {
++    /* Snapshot the listener objects while the table is locked. Leaving a
++     * node takes the global listener lock and then this sink's mutex, so do
++     * not call it with the sink already locked. */
+     listeners_list = g_hash_table_get_values (listeners);
+-    if (listeners_list) {
+-      for (l = listeners_list; l != NULL; l = l->next) {
+-        listener = l->data;
+-        if (!gst_inter_pipe_leave_node (listener))
+-          GST_WARNING_OBJECT (listener, "Unable to remove listener from node");
+-      }
++    for (l = listeners_list; l != NULL; l = l->next)
++      gst_object_ref (l->data);
++    gst_caps_replace (&sink->caps_negotiated, NULL);
++    g_mutex_unlock (&sink->listeners_mutex);
++
++    if (intercept_caps)
++      gst_caps_unref (intercept_caps);
++    for (l = listeners_list; l != NULL; l = l->next) {
++      listener = l->data;
++      if (!gst_inter_pipe_leave_node (listener))
++        GST_WARNING_OBJECT (listener, "Unable to remove listener from node");
++      gst_object_unref (listener);
+     }
+     g_list_free (listeners_list);
+-
+-    if (sink->caps_negotiated)
+-      gst_caps_unref (sink->caps_negotiated);
+-
+-    sink->caps_negotiated = NULL;
+     return NULL;
+   }
+ }
+@@ -501,16 +505,17 @@ gst_inter_pipe_sink_set_caps (GstBaseSink * base, GstCaps * caps)
+
+   GST_BASE_SINK_CLASS (gst_inter_pipe_sink_parent_class)->set_caps (base, caps);
+
++  g_mutex_lock (&sink->listeners_mutex);
+   GST_INFO_OBJECT (sink, "Incoming Caps: %" GST_PTR_FORMAT, caps);
+   GST_INFO_OBJECT (sink, "Negotiated Caps: %" GST_PTR_FORMAT,
+       sink->caps_negotiated);
+
+   /* No one is listening to me I can accept caps */
+   if (0 == g_hash_table_size (listeners)) {
++    g_mutex_unlock (&sink->listeners_mutex);
+     goto out;
+   }
+
+-  g_mutex_lock (&sink->listeners_mutex);
+   if (sink->caps_negotiated
+       && (gst_caps_can_intersect (sink->caps_negotiated, caps))) {
+     gpointer data[2];
+@@ -978,14 +983,17 @@ gst_inter_pipe_sink_add_listener (GstInterPipeINode * iface,
+   sinkcaps = gst_app_sink_get_caps (GST_APP_SINK (sink));
+
+   if (src_negotiated) {
+-    gboolean has_listeners;
++    gboolean has_listeners, has_negotiated_caps;
+
+     if (!sinkcaps)
+       goto add_to_list;
+
++    g_mutex_lock (&sink->listeners_mutex);
+     has_listeners = 0 != g_hash_table_size (listeners);
++    has_negotiated_caps = sink->caps_negotiated != NULL;
++    g_mutex_unlock (&sink->listeners_mutex);
+
+-    if (!sink->caps_negotiated && !has_listeners
++    if (!has_negotiated_caps && !has_listeners
+         && !gst_caps_is_equal (srccaps, sinkcaps)) {
+
+       if (!gst_pad_push_event (GST_INTER_PIPE_SINK_PAD (sink),
+@@ -995,7 +1003,7 @@ gst_inter_pipe_sink_add_listener (GstInterPipeINode * iface,
+       GST_INFO_OBJECT (sink, "Reconfigure event sent correctly");
+     }
+
+-    if (sink->caps_negotiated && has_listeners
++    if (has_negotiated_caps && has_listeners
+         && !gst_caps_is_equal (srccaps, sinkcaps)) {
+
+       if (!gst_inter_pipe_sink_are_caps_compatible (sink, srccaps, sinkcaps))

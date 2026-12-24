@@ -52,7 +52,10 @@ if (UNIX AND NOT APPLE)
         FetchContent_Declare(
                 inputtino
                 GIT_REPOSITORY https://github.com/games-on-whales/inputtino.git
-                GIT_TAG fd136cf)
+                GIT_TAG fd136cfe492b4375b4507718bcca1f044588fc6f
+                PATCH_COMMAND ${CMAKE_COMMAND}
+                "-DPATCH_FILE=${CMAKE_CURRENT_LIST_DIR}/patches/inputtino-keyboard-repeat-lock.patch"
+                -P "${CMAKE_CURRENT_LIST_DIR}/patches/apply-patch.cmake")
         FetchContent_MakeAvailable(inputtino)
     endif ()
 

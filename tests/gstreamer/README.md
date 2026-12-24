@@ -21,11 +21,18 @@ after duplication/drop. Descriptors are **memfd-backed test buffers, not native
 GPU DMABufs**: passing does not validate VA imports, modifiers, Main10 encoding,
 color accuracy, or Moonlight playback.
 
-A finite 12-frame probe also checks EOS forwarding, required to flush the last
-frame held by videorate in the offline Main10 check. This exact-count CPU fixture
-uses deterministic source timestamps (non-live source and passthrough-ts); live
-restart-ts arrival jitter can legitimately duplicate frames during encoder
-startup. The live switching matrix still uses the actual unmodified template.
+A finite 12-frame probe checks EOS forwarding, including flushing any held
+frame. This exact-count CPU fixture uses a live appsrc with deterministic 30 FPS
+timestamps and passthrough-ts. A single duplicate first timestamp from appsink
+preroll is counted separately but passed through videorate; the encoded output
+must still be exactly 12. The CPU fixture declares one bounded TIME segment with
+an exclusive stop of exactly 12 frames: GStreamer 1.28 can emit a final frame
+again at EOS for an open segment after its early-output optimisation. The test
+checks every input timestamp, frame and segment count, encoded output and EOS.
+The finite queue is lossless so CPU scheduling cannot discard test frames.
+Forwarded EOS remains enabled separately from other producer events. The live
+switching matrix and native mode retain the real template and queue policy;
+live restart-ts arrival jitter can legitimately duplicate frames during startup.
 
 Run on the target GStreamer/interpipe versions. These are bounded correctness
 tests, not performance/load tests. Native GPU acceptance is still required.
@@ -72,5 +79,8 @@ not evidence of a runtime lifecycle repair.
 `cadence-safety` injects CPU-only bus/zero-output/context-loss/blocked-cleanup
 failures and asserts first-failure classification, no later switch/case, and
 bounded exit. It also checks selectable finite same-process repetition.
-Failure injections are forbidden with native inputs. Passing these tests is not
-native acceptance, a HEVC fix, or deployment readiness.
+Context-loss is injected after both CPU streams produce output; the bus-error
+case repeats immediate startup abort 40 times, exercising the interpipe caps
+lifetime fix under concurrent listener removal. Failure injections are forbidden
+with native inputs. Passing these tests is not native acceptance, a HEVC fix, or
+deployment readiness.
