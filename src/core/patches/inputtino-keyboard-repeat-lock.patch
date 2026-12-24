@@ -1,0 +1,80 @@
+diff --git a/src/uinput/include/inputtino/protected_types.hpp b/src/uinput/include/inputtino/protected_types.hpp
+index 911fb03..ce41f3b 100644
+--- a/src/uinput/include/inputtino/protected_types.hpp
++++ b/src/uinput/include/inputtino/protected_types.hpp
+@@ -1,10 +1,12 @@
+ #pragma once
+
++#include <condition_variable>
+ #include <cstring>
+ #include <inputtino/input.hpp>
+ #include <iostream>
+ #include <libevdev/libevdev-uinput.h>
+ #include <libevdev/libevdev.h>
++#include <mutex>
+ #include <thread>
+ #include <unistd.h>
+
+@@ -53,6 +55,9 @@ struct SwitchJoypadState : BaseJoypadState {};
+
+ struct KeyboardState {
+   std::thread repeat_press_t;
++  // Protect key state and the complete uinput event sequence from the repeater.
++  std::mutex key_mutex;
++  std::condition_variable repeat_wakeup;
+   bool stop_repeat_thread = false;
+   libevdev_uinput_ptr kb = nullptr;
+   std::vector<short> cur_press_keys = {};
+diff --git a/src/uinput/keyboard.cpp b/src/uinput/keyboard.cpp
+index f0ec283..c868b1a 100644
+--- a/src/uinput/keyboard.cpp
++++ b/src/uinput/keyboard.cpp
+@@ -63,7 +63,11 @@ Keyboard::Keyboard() : _state(std::make_shared<KeyboardState>()) {}
+
+ Keyboard::~Keyboard() {
+   if (_state) {
+-    _state->stop_repeat_thread = true;
++    {
++      std::lock_guard<std::mutex> lock(_state->key_mutex);
++      _state->stop_repeat_thread = true;
++    }
++    _state->repeat_wakeup.notify_one();
+     if (_state->repeat_press_t.joinable()) {
+       _state->repeat_press_t.join();
+     }
+@@ -76,8 +80,9 @@ Result<Keyboard> Keyboard::create(const DeviceDefinition &device, int millis_rep
+     Keyboard kb;
+     kb._state->kb = std::move(*kb_el);
+     auto repeat_thread = std::thread([state = kb._state, millis_repress_key]() {
+-      while (!state->stop_repeat_thread) {
+-        std::this_thread::sleep_for(std::chrono::milliseconds(millis_repress_key));
++      std::unique_lock<std::mutex> lock(state->key_mutex);
++      while (!state->repeat_wakeup.wait_for(lock, std::chrono::milliseconds(millis_repress_key),
++                                           [&] { return state->stop_repeat_thread; })) {
+         for (auto key : state->cur_press_keys) {
+           if (auto keyboard = state->kb.get()) {
+             press_btn(keyboard, key);
+@@ -86,7 +91,6 @@ Result<Keyboard> Keyboard::create(const DeviceDefinition &device, int millis_rep
+       }
+     });
+     kb._state->repeat_press_t = std::move(repeat_thread);
+-    kb._state->repeat_press_t.detach();
+     return kb;
+   } else {
+     return Error(kb_el.getErrorMessage());
+@@ -94,6 +98,7 @@ Result<Keyboard> Keyboard::create(const DeviceDefinition &device, int millis_rep
+ }
+
+ void Keyboard::press(short key_code) {
++  std::lock_guard<std::mutex> lock(_state->key_mutex);
+   if (auto keyboard = _state->kb.get()) {
+     if (auto key = press_btn(keyboard, key_code)) {
+       _state->cur_press_keys.push_back(key_code);
+@@ -102,6 +107,7 @@ void Keyboard::press(short key_code) {
+ }
+
+ void Keyboard::release(short key_code) {
++  std::lock_guard<std::mutex> lock(_state->key_mutex);
+   auto search_key = keyboard::key_mappings.find(key_code);
+   if (search_key != keyboard::key_mappings.end()) {
+     if (auto keyboard = _state->kb.get()) {

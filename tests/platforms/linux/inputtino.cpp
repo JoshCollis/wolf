@@ -51,6 +51,39 @@ TEST_CASE("uinput - keyboard", "[UINPUT]") {
   REQUIRE(events[0]->value == 0);
 }
 
+TEST_CASE("uinput - keyboard repeat does not resurrect released keys", "[UINPUT]") {
+  libevdev_ptr keyboard_dev(libevdev_new(), ::libevdev_free);
+  // A fast repeat interval exercises the real background thread during key release.
+  auto keyboard = Keyboard::create(
+      {.name = "Wolf (virtual) keyboard repeat test", .vendor_id = 0xAB00, .product_id = 0xAB05, .version = 0xAB00},
+      1);
+  REQUIRE(static_cast<bool>(keyboard));
+  auto session =
+      events::StreamSession{.keyboard = std::make_shared<std::optional<events::KeyboardTypes>>(std::move(*keyboard))};
+  link_devnode(keyboard_dev.get(), std::get<state::input::Keyboard>(session.keyboard->value()).get_nodes()[0]);
+  REQUIRE(fetch_events_debug(keyboard_dev).empty());
+
+  auto packet = pkts::KEYBOARD_PACKET{.key_code = boost::endian::native_to_little((short)0xA0)};
+  for (int attempt = 0; attempt < 100; ++attempt) {
+    CAPTURE(attempt);
+    packet.type = pkts::KEY_PRESS;
+    control::handle_input(session, {}, &packet);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    packet.type = pkts::KEY_RELEASE;
+    control::handle_input(session, {}, &packet);
+    std::this_thread::sleep_for(std::chrono::milliseconds(3));
+    auto events = fetch_events_debug(keyboard_dev);
+    REQUIRE(events.size() == 2);
+    REQUIRE(events[0]->type == EV_KEY);
+    REQUIRE(events[0]->code == KEY_LEFTSHIFT);
+    REQUIRE(events[0]->value == 1);
+    REQUIRE(events[1]->type == EV_KEY);
+    REQUIRE(events[1]->code == KEY_LEFTSHIFT);
+    REQUIRE(events[1]->value == 0);
+  }
+  REQUIRE(fetch_events_debug(keyboard_dev).empty());
+}
+
 TEST_CASE("uinput - pen tablet", "[UINPUT]") {
   auto session = events::StreamSession{.event_bus = std::make_shared<events::EventBusType>()};
   auto packet = pkts::PEN_PACKET{.event_type = pkts::TOUCH_EVENT_HOVER,
