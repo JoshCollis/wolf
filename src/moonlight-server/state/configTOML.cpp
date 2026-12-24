@@ -10,6 +10,7 @@
 #include <rfl/toml.hpp>
 #include <state/config.hpp>
 #include <state/sdr10.hpp>
+#include <vulkan-probe.hpp>
 
 namespace state {
 
@@ -40,6 +41,8 @@ static Encoder encoder_type(const GstEncoder &settings) {
   case (utils::hash("vaapi")):
   case (utils::hash("va")):
     return VAAPI;
+  case (utils::hash("vulkan")):
+    return VULKAN;
   case (utils::hash("qsv")):
     return QUICKSYNC;
   case (utils::hash("applemedia")):
@@ -53,17 +56,40 @@ static Encoder encoder_type(const GstEncoder &settings) {
   return UNKNOWN;
 }
 
-static bool is_available(const GPU_VENDOR &gpu_vendor, const GstEncoder &settings) {
+// The opt-in SDR10 path needs VA memory, never Vulkan images. Keep the
+// upstream Vulkan-first defaults for ordinary sessions.
+static std::vector<GstEncoder> without_vulkan(std::vector<GstEncoder> encoders) {
+  encoders.erase(std::remove_if(encoders.begin(),
+                                encoders.end(),
+                                [](const GstEncoder &encoder) { return encoder_type(encoder) == VULKAN; }),
+                 encoders.end());
+  return encoders;
+}
+
+static bool is_available(const GPU_VENDOR &gpu_vendor,
+                         std::string_view encoder_node,
+                         std::string_view tech,
+                         const GstEncoder &settings) {
   if (auto plugin = gst_registry_find_plugin(gst_registry_get(), settings.plugin_name.c_str())) {
     gst_object_unref(plugin);
     return std::all_of(
         settings.check_elements.begin(),
         settings.check_elements.end(),
-        [settings, gpu_vendor](const auto &el_name) {
+        [settings, gpu_vendor, &encoder_node, tech](const auto &el_name) {
+          auto encoder_vendor = encoder_type(settings);
+          // The Vulkan elements register when ANY device in the system can encode the
+          // codec, so on multi-GPU hosts they must be checked against the selected GPU
+          // or they get picked for a GPU that cannot encode (e.g. no AV1 encode).
+          if (encoder_vendor == VULKAN && !vulkan_probe::supports_video_encode(encoder_node, tech)) {
+            logs::log(logs::debug,
+                      "Skipping VULKAN {} encoder: the GPU behind {} cannot encode it",
+                      tech,
+                      encoder_node);
+            return false;
+          }
           // Is the selected GPU vendor compatible with the encoder?
           // (Particularly useful when using multiple GPUs, e.g. nvcodec might be available but user
           // wants to encode using the Intel GPU)
-          auto encoder_vendor = encoder_type(settings);
           if (encoder_vendor == NVIDIA && gpu_vendor != GPU_VENDOR::NVIDIA) {
             logs::log(logs::debug, "Skipping NVIDIA encoder, not a NVIDIA GPU ({})", (int)gpu_vendor);
           } else if (encoder_vendor == VAAPI && (gpu_vendor != GPU_VENDOR::INTEL && gpu_vendor != GPU_VENDOR::AMD)) {
@@ -104,7 +130,7 @@ std::optional<GstEncoder> get_encoder(std::string_view tech,
                                       std::string_view encoder_node,
                                       const std::vector<GstEncoder> &encoders,
                                       const GPU_VENDOR &vendor) {
-  auto default_is_available = std::bind(is_available, vendor, std::placeholders::_1);
+  auto default_is_available = std::bind(is_available, vendor, encoder_node, tech, std::placeholders::_1);
   auto encoder = std::find_if(encoders.begin(), encoders.end(), default_is_available);
   if (encoder != std::end(encoders)) {
     auto encoder_node_name = get_render_node_name(encoder_node);
@@ -116,7 +142,7 @@ std::optional<GstEncoder> get_encoder(std::string_view tech,
                                          .video_params_zero_copy = encoder->video_params_zero_copy,
                                          .encoder_pipeline = encoder->encoder_pipeline};
       logs::log(logs::debug, "Checking if {} is available", possible_vaapi_plugin);
-      if (is_available(vendor, possible_encoder)) {
+      if (is_available(vendor, encoder_node, tech, possible_encoder)) {
         possible_encoder.encoder_pipeline = std::regex_replace(possible_encoder.encoder_pipeline,
                                                                std::regex(fmt::format("va{}enc", tech)),
                                                                possible_vaapi_plugin);
@@ -146,6 +172,19 @@ std::string generate_app_id(const BaseApp &app) {
   return std::to_string(abs((int32_t)hash));
 }
 
+/* Video params for apps that don't run the virtual compositor while the Vulkan
+ * encoders are selected: their zero-copy params start with vulkanscale over caps on
+ * memory:VulkanImage, which a CPU-generated source can neither parse next to its
+ * own caps filter nor negotiate from system memory. videoconvertscale
+ * adapts the format and the session resolution in the raw domain and
+ * vulkanupload allocates the joint multi-planar NV12 image with
+ * VIDEO_ENCODE_SRC usage the Vulkan encoders require (it honors their
+ * allocation query). The {width}/{height} placeholders are substituted at
+ * session time together with the rest of the pipeline. */
+static const std::string VULKAN_SOFTWARE_BRIDGE =
+    "videoconvertscale !\nvulkanupload !\n"
+    "video/x-raw(memory:VulkanImage), format=NV12, width={width}, height={height}, pixel-aspect-ratio=1/1";
+
 std::shared_ptr<immer::atom<immer::vector<immer::box<events::App>>>>
 parse_apps(const std::vector<BaseApp> &apps,
            const std::string &default_app_render_node,
@@ -154,6 +193,7 @@ parse_apps(const std::vector<BaseApp> &apps,
            const std::string &h264_video_params,
            const std::string &hevc_video_params,
            const std::string &av1_video_params,
+           const std::string &vulkan_software_bridge,
            const BaseAppAudioOverride &default_audio_settings,
            SessionsAtoms running_sessions,
            const std::shared_ptr<events::EventBusType> &ev_bus,
@@ -177,10 +217,21 @@ parse_apps(const std::vector<BaseApp> &apps,
         bool use_sdr10 = sdr10 && !app.video && app.start_virtual_compositor.value_or(true) &&
                          app_render_node == default_gst_render_node;
 
+        /* Apps that don't run the virtual compositor feed their own (CPU generated)
+         * frames into the encoder. The Vulkan zero-copy params start with vulkanscale
+         * over caps on memory:VulkanImage, which such a source can neither parse next
+         * to its own caps filter nor negotiate from system memory: bridge them with
+         * videoconvertscale + vulkanupload, which allocates the joint multi-planar
+         * NV12 image with VIDEO_ENCODE_SRC usage the Vulkan encoders require. An
+         * explicit per-app video_params override still wins. */
+        auto bridge_needed = !app.start_virtual_compositor.value_or(true) && !vulkan_software_bridge.empty();
+        auto app_video_params =
+            app_video_settings.video_params.value_or(bridge_needed ? vulkan_software_bridge : h264_video_params);
+
         auto h264_gst_pipeline = fmt::format(
             "{} !\n{} !\n{} !\n{}", //
             app_video_settings.source.value_or(default_video_settings.source.value()),
-            app_video_settings.video_params.value_or(h264_video_params),
+            app_video_params,
             app_video_settings.h264_encoder.value_or(default_video_settings.h264_encoder.value()),
             app_video_settings.sink.value_or(default_video_settings.sink.value()));
 
@@ -188,7 +239,8 @@ parse_apps(const std::vector<BaseApp> &apps,
             default_video_settings.hevc_encoder.has_value()
                 ? fmt::format("{} !\n{} !\n{} !\n{}", //
                               app_video_settings.source.value_or(default_video_settings.source.value()),
-                              app_video_settings.video_params.value_or(hevc_video_params),
+                              app_video_settings.video_params.value_or(bridge_needed ? vulkan_software_bridge
+                                                                                     : hevc_video_params),
                               app_video_settings.hevc_encoder.value_or(default_video_settings.hevc_encoder.value()),
                               app_video_settings.sink.value_or(default_video_settings.sink.value()))
                 : "";
@@ -197,7 +249,8 @@ parse_apps(const std::vector<BaseApp> &apps,
             default_video_settings.av1_encoder.has_value()
                 ? fmt::format("{} !\n{} !\n{} !\n{}", //
                               app_video_settings.source.value_or(default_video_settings.source.value()),
-                              app_video_settings.video_params.value_or(av1_video_params),
+                              app_video_settings.video_params.value_or(bridge_needed ? vulkan_software_bridge
+                                                                                     : av1_video_params),
                               app_video_settings.av1_encoder.value_or(default_video_settings.av1_encoder.value()),
                               app_video_settings.sink.value_or(default_video_settings.sink.value()))
                 : "";
@@ -248,8 +301,8 @@ Config load_or_default(const std::string &source,
   // First check the version of the config file
   auto base_cfg = rfl::toml::load<BaseConfig, rfl::DefaultIfMissing>(source).value();
   auto version = base_cfg.config_version.value_or(0);
-  if (version <= 6) {
-    logs::log(logs::warning, "Found old config file (v{}), migrating to v7", version);
+  if (version <= 7) {
+    logs::log(logs::warning, "Found old config file (v{}), migrating to v8", version);
     auto backup = source + ".v" + std::to_string(version) + ".old";
     std::filesystem::rename(source, backup);
     auto old_cfg = toml::parse_file(backup);
@@ -274,7 +327,7 @@ Config load_or_default(const std::string &source,
     }
     out_file << new_cfg;
     out_file.close();
-    logs::log(logs::debug, "Migrated config from v{} to v7", version);
+    logs::log(logs::debug, "Migrated config from v{} to v8", version);
   }
 
   // Will throw if the config is invalid
@@ -304,6 +357,18 @@ Config load_or_default(const std::string &source,
     use_zero_copy = false;
   }
 
+  /* The Vulkan encoders only have a zero-copy path in Wolf: waylanddisplaysrc does
+   * the RGBA to NV12 conversion and vulkanscale resizes the frame on the GPU when it
+   * doesn't match the client's resolution, so there is no conversion segment to fall
+   * back to. Without zero copy, drop them so CUDA/VA take over. */
+  const bool request_sdr10 = utils::get_env("WOLF_SDR_10BIT", "FALSE") == std::string("TRUE");
+  if (!use_zero_copy || request_sdr10) {
+    logs::log(logs::info, "{}: skipping the Vulkan encoders", request_sdr10 ? "SDR10 requested" : "Zero copy disabled");
+    default_gst_video_settings.h264_encoders = without_vulkan(default_gst_video_settings.h264_encoders);
+    default_gst_video_settings.hevc_encoders = without_vulkan(default_gst_video_settings.hevc_encoders);
+    default_gst_video_settings.av1_encoders = without_vulkan(default_gst_video_settings.av1_encoders);
+  }
+
   /* Automatically pick the best encoders */
   auto h264_encoder = get_encoder("h264", default_gst_render_node, default_gst_video_settings.h264_encoders, vendor);
   if (!h264_encoder) {
@@ -313,6 +378,21 @@ Config load_or_default(const std::string &source,
   }
   auto hevc_encoder = get_encoder("h265", default_gst_render_node, default_gst_video_settings.hevc_encoders, vendor);
   auto av1_encoder = get_encoder("av1", default_gst_render_node, default_gst_video_settings.av1_encoders, vendor);
+
+  /* The producer buffer caps are shared by every codec and follow the H264 encoder:
+   * when it feeds Vulkan images to the encoders, every other codec must encode those
+   * too (no other encoder family consumes memory:VulkanImage). Rather than building a
+   * broken pipeline, disable the mismatching codecs; clients fall back to H264/HEVC. */
+  if (encoder_type(*h264_encoder) == VULKAN) {
+    if (hevc_encoder && encoder_type(*hevc_encoder) != VULKAN) {
+      logs::log(logs::warning, "Disabling HEVC: the H264 encoder uses Vulkan images, the HEVC encoder does not");
+      hevc_encoder.reset();
+    }
+    if (av1_encoder && encoder_type(*av1_encoder) != VULKAN) {
+      logs::log(logs::warning, "Disabling AV1: the H264 encoder uses Vulkan images, the AV1 encoder does not");
+      av1_encoder.reset();
+    }
+  }
 
   /* Get paired clients */
   auto paired_clients =
@@ -334,6 +414,10 @@ Config load_or_default(const std::string &source,
     switch (video_encoder) {
     case NVIDIA: {
       default_base_video.producer_buffer_caps = "video/x-raw(memory:CUDAMemory)";
+      break;
+    }
+    case VULKAN: {
+      default_base_video.producer_buffer_caps = "video/x-raw(memory:VulkanImage),format=NV12";
       break;
     }
     case VAAPI:
@@ -420,7 +504,7 @@ Config load_or_default(const std::string &source,
   auto clients_atom = std::make_shared<immer::atom<PairedClientList>>(paired_clients);
 
   std::optional<Sdr10Pipeline> sdr10;
-  if (utils::get_env("WOLF_SDR_10BIT", "FALSE") == std::string("TRUE")) {
+  if (request_sdr10) {
     if (use_zero_copy && encoder_type(*h264_encoder) == VAAPI && hevc_encoder && hevc_encoder->plugin_name == "va" &&
         !hevc_encoder->check_elements.empty() && (vendor == GPU_VENDOR::AMD || vendor == GPU_VENDOR::INTEL)) {
       sdr10 = load_sdr10_receipt(utils::get_env("WOLF_SDR10_RECEIPT", ""),
@@ -437,21 +521,23 @@ Config load_or_default(const std::string &source,
   /* Get profiles, for each app defined will merge with default settings */
   auto profiles = cfg.profiles | //
                   ranges::views::transform([&](const Profile &profile) {
-                    return events::Profile{.id = profile.id,
-                                           .name = profile.name.value_or(""),
-                                           .icon_png_path = profile.icon_png_path.value_or(""),
-                                           .pin = profile.pin,
-                                           .apps = parse_apps(profile.apps,
-                                                              default_app_render_node,
-                                                              default_gst_render_node,
-                                                              default_base_video,
-                                                              h264_video_params,
-                                                              hevc_video_params,
-                                                              av1_video_params,
-                                                              default_base_audio,
-                                                              running_sessions,
-                                                              ev_bus,
-                                                              sdr10)};
+                    return events::Profile{
+                        .id = profile.id,
+                        .name = profile.name.value_or(""),
+                        .icon_png_path = profile.icon_png_path.value_or(""),
+                        .pin = profile.pin,
+                        .apps = parse_apps(profile.apps,
+                                           default_app_render_node,
+                                           default_gst_render_node,
+                                           default_base_video,
+                                           h264_video_params,
+                                           hevc_video_params,
+                                           av1_video_params,
+                                           encoder_type(*h264_encoder) == VULKAN ? VULKAN_SOFTWARE_BRIDGE : "",
+                                           default_base_audio,
+                                           running_sessions,
+                                           ev_bus,
+                                           sdr10)};
                   }) |
                   ranges::to<ProfilesList>();
   auto profiles_atom = std::make_shared<immer::atom<ProfilesList>>(profiles);
@@ -470,8 +556,8 @@ void export_sdr10_request(const std::string &config, const std::string &output) 
   auto cfg = rfl::toml::load<WolfConfig, rfl::DefaultIfMissing>(config).value();
   auto node = utils::get_env("WOLF_ENCODER_NODE", utils::get_env("WOLF_RENDER_NODE", "/dev/dri/renderD128"));
   auto vendor = get_vendor(node);
-  auto h264 = get_encoder("h264", node, cfg.gstreamer.video.h264_encoders, vendor);
-  auto hevc = get_encoder("h265", node, cfg.gstreamer.video.hevc_encoders, vendor);
+  auto h264 = get_encoder("h264", node, without_vulkan(cfg.gstreamer.video.h264_encoders), vendor);
+  auto hevc = get_encoder("h265", node, without_vulkan(cfg.gstreamer.video.hevc_encoders), vendor);
   if (utils::get_env("WOLF_USE_ZERO_COPY", "") == "FALSE" || !h264 || encoder_type(*h264) != VAAPI || !hevc ||
       hevc->plugin_name != "va" || hevc->check_elements.empty() ||
       (vendor != GPU_VENDOR::AMD && vendor != GPU_VENDOR::INTEL)) {

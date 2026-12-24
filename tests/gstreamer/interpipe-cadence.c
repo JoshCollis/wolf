@@ -528,7 +528,7 @@ int main(int argc, char **argv) {
   if (argc < 2 || argc > 4 || repeat < 1 || repeat > 3 ||
       (!g_str_equal(mode, "matrix") && !g_str_equal(mode, "finite") && !g_str_equal(mode, "120:60") &&
        !g_str_equal(mode, "60:120") && !g_str_equal(mode, "30:120"))) {
-    g_printerr("usage: %s config.v7.toml [matrix|finite|120:60|60:120|30:120] [repeat:1..3]\n", argv[0]);
+    g_printerr("usage: %s config.v8.toml [matrix|finite|120:60|60:120|30:120] [repeat:1..3]\n", argv[0]);
     return 2;
   }
   gchar *config = NULL;

@@ -9,12 +9,12 @@ target_link_libraries(interpipe-cadence PRIVATE PkgConfig::GST)
 target_compile_options(interpipe-cadence PRIVATE -Wall -Wextra -Werror)
 enable_testing()
 add_test(NAME interpipe-cadence COMMAND interpipe-cadence
-        ${CMAKE_CURRENT_SOURCE_DIR}/../../src/moonlight-server/state/default/config.v7.toml)
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../src/moonlight-server/state/default/config.v8.toml)
 set_tests_properties(interpipe-cadence PROPERTIES TIMEOUT 90)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_test(NAME cadence-safety COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test-safety.py
         $<TARGET_FILE:interpipe-cadence>
-        ${CMAKE_CURRENT_SOURCE_DIR}/../../src/moonlight-server/state/default/config.v7.toml)
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../src/moonlight-server/state/default/config.v8.toml)
 set_tests_properties(cadence-safety PROPERTIES TIMEOUT 30)
 add_test(NAME sdr10-safety COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test-sdr10-safety.py)
 set_tests_properties(sdr10-safety PROPERTIES TIMEOUT 10)

@@ -10,6 +10,7 @@
 using Catch::Matchers::Equals;
 
 #include <crypto/crypto.hpp>
+#include <filesystem>
 #include <fstream>
 #include <moonlight/protocol.hpp>
 #include <openssl/x509.h>
@@ -87,6 +88,81 @@ TEST_CASE("LocalState load TOML", "[LocalState]") {
     REQUIRE(state.paired_clients->load().get()[0]->settings.h_scroll_acceleration == 10.2f);
     REQUIRE_THAT(state.paired_clients->load().get()[0]->app_state_folder, Equals("some/folder"));
   }
+}
+
+TEST_CASE("v7 migration keeps downstream cadence and client profiles", "[LocalState]") {
+  const std::string name = "config.beta-migration.test.toml";
+  const auto read_file = [](const std::string &path) {
+    std::ifstream input(path);
+    return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+  };
+  auto fixture = read_file("config.test.toml");
+  auto version = fixture.find("config_version = 8");
+  REQUIRE(version != std::string::npos);
+  fixture.replace(version, std::string("config_version = 8").size(), "config_version = 7");
+  {
+    std::ofstream out(name);
+    out << fixture;
+    REQUIRE(out.good());
+  }
+  auto event_bus = std::make_shared<events::EventBusType>();
+  auto running_sessions = std::make_shared<immer::atom<immer::vector<events::StreamSession>>>();
+  auto config = state::load_or_default(name, event_bus, running_sessions);
+  REQUIRE(config.uuid == "0000-1111-2222-3333");
+  REQUIRE(config.hostname == "Wolf");
+  REQUIRE(read_file(name + ".v7.old") == fixture);
+  REQUIRE_THAT(config.paired_clients->load().get(), Catch::Matchers::SizeIs(1));
+  REQUIRE(config.paired_clients->load().get()[0]->client_cert == "A VERY VALID CERTIFICATE");
+  auto profile = state::get_moonlight_profile(config);
+  REQUIRE(profile);
+  auto apps = profile.value()->apps->load();
+  REQUIRE_THAT(apps, Catch::Matchers::SizeIs(2));
+  REQUIRE(apps.at(0)->base.title == "Firefox");
+  REQUIRE(apps.at(0)->h264_gst_pipeline.find("videorate ! capsfilter caps=video/x-raw(ANY),framerate={fps}/1") !=
+          std::string::npos);
+  REQUIRE(apps.at(0)->hevc_sdr10_gst_pipeline.empty());
+  REQUIRE(apps.at(1)->base.title == "Test ball");
+  REQUIRE(apps.at(1)->h264_gst_pipeline.find("override DEFAULT SOURCE") != std::string::npos);
+  std::filesystem::remove(name);
+  std::filesystem::remove(name + ".v7.old");
+}
+
+TEST_CASE("Vulkan software bridge for non-compositor apps", "[LocalState]") {
+  auto event_bus = std::make_shared<events::EventBusType>();
+  auto running_sessions = std::make_shared<immer::atom<immer::vector<events::StreamSession>>>();
+  auto state = state::load_or_default("config.vulkan.test.toml", event_bus, running_sessions);
+
+  auto moonlight_profile = state::get_moonlight_profile(state);
+  REQUIRE(moonlight_profile);
+  immer::vector<immer::box<events::App>> apps = moonlight_profile.value()->apps->load();
+  REQUIRE_THAT(apps, Catch::Matchers::SizeIs(2));
+
+  auto compositor_app = apps.at(0); // Firefox: default source, runs the compositor
+  // Without a GPU the vendor is unknown, zero copy is disabled and the fake
+  // Vulkan entry is filtered out: nothing to test here.
+  if (compositor_app->h264_gst_pipeline.find("vulkan_h264_pipeline") == std::string::npos) {
+    SKIP("no GPU detected: the Vulkan encoder is filtered out without zero copy");
+  }
+
+  // Compositor apps keep the bare Vulkan zero-copy params
+  REQUIRE_THAT(compositor_app->h264_gst_pipeline,
+               Equals(fmt::format("{} !\nvulkan_zero_copy !\nvulkan_h264_pipeline !\nvideo_sink",
+                                  "interpipesrc name=interpipesrc_{}_video")));
+
+  // The non-compositor app gets the software bridge instead of the bare caps.
+  // Plain concatenation: fmt::format does not process braces in arguments.
+  auto software_app = apps.at(1); // Test ball: custom source, no compositor
+  auto expected_software_pipeline = std::string("override DEFAULT SOURCE !\n") +
+                                    "videoconvertscale !\nvulkanupload !\n"
+                                    "video/x-raw(memory:VulkanImage), format=NV12, width={width}, "
+                                    "height={height}, pixel-aspect-ratio=1/1" +
+                                    " !\nvulkan_h264_pipeline !\nvideo_sink";
+  REQUIRE_THAT(software_app->h264_gst_pipeline, Equals(expected_software_pipeline));
+
+  // Family consistency: the fake software HEVC/AV1 encoders cannot consume
+  // Vulkan images and are disabled when the H264 encoder is Vulkan
+  REQUIRE(software_app->hevc_gst_pipeline.empty());
+  REQUIRE(software_app->av1_gst_pipeline.empty());
 }
 
 TEST_CASE("LocalState pairing information", "[LocalState]") {

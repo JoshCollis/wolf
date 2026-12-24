@@ -1,17 +1,21 @@
-ARG BASE_IMAGE=ghcr.io/games-on-whales/gstreamer:1.26.7
+ARG BASE_IMAGE=ghcr.io/games-on-whales/gstreamer:1.28.4
 ########################################################
 FROM $BASE_IMAGE AS wolf-build-env
 
 # Override together with BASE_IMAGE for the optional SDR Main10 build.
-ARG GST_WAYLAND_COMMIT=016b4fc
+ARG GST_WAYLAND_COMMIT=bad0b4d
 ARG BUILD_JOBS=4
 ARG CCACHE_ID=wolf
 ENV CARGO_BUILD_JOBS=$BUILD_JOBS
 
-RUN dnf install -y \
+# Wolf build dependencies (mesa-vulkan-drivers excluded: the mesa packages
+# recommend the stock Vulkan ICDs as a weak dependency, which file-conflict
+# with mesa-vulkan-drivers-freeworld from the gpu-drivers base image)
+RUN dnf install -y --exclude=mesa-vulkan-drivers \
     curl \
     ca-certificates \
     ninja-build \
+    make \
     cmake \
     pkg-config \
     ccache \
@@ -31,6 +35,7 @@ RUN dnf install -y \
     libdrm-devel \
     pciutils-devel \
     glib2-devel mesa-libEGL-devel mesa-libGLES-devel libglvnd-devel \
+    vulkan-headers \
     && dnf clean all
 
 ## Install Rust in order to build our custom compositor
@@ -51,7 +56,7 @@ RUN <<_GST_WAYLAND_DISPLAY
     git checkout "$GST_WAYLAND_COMMIT"
     # Pinned because it can cause issues when RUST_VERSION isn't the absolute latest
     cargo install cargo-c@0.10.23 --locked
-    # 016b4fc does not forward the plugin's cuda feature to the core crate.
+    # Keep explicit CUDA support for the plugin and its core crate.
     cargo cinstall --locked -p gst-plugin-wayland-display --features=cuda,wayland-display-core/cuda \
       --prefix=/usr/local/lib/x86_64-linux-gnu/ --libdir=/usr/local/lib/x86_64-linux-gnu/gstreamer-1.0
 _GST_WAYLAND_DISPLAY
@@ -61,23 +66,19 @@ COPY . /wolf/
 WORKDIR /wolf
 
 ENV CCACHE_DIR=/cache/ccache
-ENV CMAKE_BUILD_DIR=/cache/cmake-build
+# The Makefile is the single source of truth for build/test commands (shared
+# with CI and the Nix devShell). Image-specific knobs only: static link,
+# no test suite, statically linked Boost and a clang-only warning suppression.
 RUN --mount=type=cache,id=${CCACHE_ID},target=/cache/ccache \
-    cmake -B$CMAKE_BUILD_DIR \
-    -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-    -DCMAKE_CXX_STANDARD=20 \
-    -DCMAKE_CXX_EXTENSIONS=OFF \
-    -DCMAKE_CXX_FLAGS="-Wno-missing-template-arg-list-after-template-kw" \
-    -DBUILD_SHARED_LIBS=OFF \
-    -DBoost_USE_STATIC_LIBS=ON \
-    -DBUILD_FAKE_UDEV_CLI=ON \
-    -DBUILD_TESTING=OFF \
-    -G Ninja && \
-    ninja -j "$BUILD_JOBS" -C $CMAKE_BUILD_DIR wolf && \
-    ninja -j "$BUILD_JOBS" -C $CMAKE_BUILD_DIR fake-udev gstdmabufisolate && \
+    make build BUILD_DIR=/cache/cmake-build NINJA="ninja -j $BUILD_JOBS" \
+      SHARED=OFF TESTING=OFF \
+      FAKE_UDEV_STATIC=ON \
+      CXX_FLAGS="-Wno-missing-template-arg-list-after-template-kw" \
+      CMAKE_ARGS="-DBoost_USE_STATIC_LIBS=ON" && \
+    ninja -j "$BUILD_JOBS" -C /cache/cmake-build gstdmabufisolate && \
     # We have to copy out the built executables because this will only be available inside the buildkit cache
-    cp $CMAKE_BUILD_DIR/src/moonlight-server/wolf /wolf/wolf && \
-    cp $CMAKE_BUILD_DIR/src/fake-udev/fake-udev /wolf/fake-udev
+    cp /cache/cmake-build/src/moonlight-server/wolf /wolf/wolf && \
+    cp /cache/cmake-build/src/fake-udev/fake-udev /wolf/fake-udev
 
 ########################################################
 FROM $BASE_IMAGE AS runner
@@ -95,10 +96,14 @@ RUN dnf install -y \
     libunwind \
     && dnf clean all
 
-# gst-plugin-wayland runtime dependencies
-RUN dnf install -y \
+# gst-plugin-wayland runtime dependencies. The Vulkan ICDs (RADV/ANV with
+# H.264/HEVC encode) come from mesa-vulkan-drivers-freeworld in the gpu-drivers
+# base image; only the loader is needed here, and the stock drivers must stay
+# excluded (weak dep of the mesa packages, conflicts with freeworld).
+RUN dnf install -y --exclude=mesa-vulkan-drivers \
     libwayland-server libinput libxkbcommon mesa-libgbm \
     libglvnd mesa-libGL mesa-libEGL mesa-libGLES xorg-x11-server-Xwayland hwdata \
+    vulkan-loader \
     && dnf clean all
 
 # Embedded PulseAudio: Wolf runs its own PulseAudio server inside this container

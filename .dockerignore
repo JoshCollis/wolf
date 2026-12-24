@@ -11,3 +11,4 @@
 !docker/supervisord.conf
 !docker/patches/gstreamer-va-hevc-color.patch
 !scripts/sdr10-validate.py
+!Makefile

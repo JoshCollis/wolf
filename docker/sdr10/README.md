@@ -90,3 +90,15 @@ cutover. If native tests cause a VA context loss, VCN timeout, or GPU reset, sto
 the rollout: an image build or container startup is not native acceptance. Keep
 the old production image/config and record the blocker; do not reset the host,
 GPU, Docker daemon, or unrelated services as a workaround.
+
+## Beta integration (configuration v8)
+
+Upstream beta adds Vulkan-first encoders and GStreamer 1.28.4, and migrates
+existing v7 configurations to v8 (saving a `.v7.old` copy). The v8 default keeps
+per-consumer cadence. Explicit `WOLF_SDR_10BIT=TRUE` excludes Vulkan candidates
+so the opt-in VA path remains available, while ordinary sessions retain upstream
+Vulkan selection. Old SDR10 runtime receipts cannot validate a new executable or
+GStreamer stack; the Main10 capability stays off pending fresh native acceptance.
+The historical 1.26.7/1.28.9 recipes above are retained as reference and must
+not be treated as compatible beta images. Before deployment, separately back up
+config and inspect the migration of any custom global GStreamer overrides.
