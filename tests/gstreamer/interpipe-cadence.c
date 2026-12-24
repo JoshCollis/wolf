@@ -473,6 +473,55 @@ static void run_case(const gchar *template, guint own_fps, guint lobby_fps, gboo
     fclose(resident.capture);
 }
 
+typedef struct {
+  guint count;
+  guint segments;
+  guint preroll;
+  gboolean invalid;
+} FiniteInput;
+
+static GstPadProbeReturn finite_input(GstPad *pad, GstPadProbeInfo *info, gpointer data) {
+  (void)pad;
+  FiniteInput *input = data;
+  if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM) {
+    GstEvent *event = GST_PAD_PROBE_INFO_EVENT(info);
+    if (GST_EVENT_TYPE(event) == GST_EVENT_SEGMENT) {
+      input->segments++;
+      /* The synthetic clip has a known, exclusive end time. With an open
+       * segment, GStreamer 1.28 may push the final frame immediately and
+       * then duplicate it at EOS. Declare the real end of this finite clip. */
+      GstSegment segment;
+      gst_event_copy_segment(event, &segment);
+      if (segment.format != GST_FORMAT_TIME || segment.start != 0)
+        input->invalid = TRUE;
+      else {
+        segment.stop = gst_util_uint64_scale(probe_frames, GST_SECOND, 30);
+        segment.duration = segment.stop;
+        GstEvent *bounded = gst_event_new_segment(&segment);
+        gst_event_set_seqnum(bounded, gst_event_get_seqnum(event));
+        GST_PAD_PROBE_INFO_DATA(info) = bounded;
+        gst_event_unref(event);
+      }
+    }
+    return GST_PAD_PROBE_OK;
+  }
+  GstBuffer *buffer = GST_PAD_PROBE_INFO_BUFFER(info);
+  /* Appsink may forward the first sample both as preroll and as its first
+   * regular sample. Count that one identical timestamp separately, but pass
+   * it through: videorate must still produce exactly the finite clip. */
+  if (input->count == 1 && !input->preroll && GST_BUFFER_PTS(buffer) == 0 &&
+      GST_BUFFER_DURATION(buffer) == GST_SECOND / 30) {
+    input->preroll++;
+    return GST_PAD_PROBE_OK;
+  }
+  GstClockTime pts = gst_util_uint64_scale(input->count, GST_SECOND, 30);
+  GstClockTime duration = gst_util_uint64_scale(input->count + 1, GST_SECOND, 30) - pts;
+  if (GST_BUFFER_PTS(buffer) != pts || GST_BUFFER_DURATION(buffer) != duration)
+    input->invalid = TRUE;
+  input->count++;
+  return GST_PAD_PROBE_OK;
+}
+
 static void finite_probe(const gchar *template) {
   g_print("CASE finite frames=%u native=%d\n", probe_frames, native_caps != NULL);
   Stats stats = {0};
@@ -482,34 +531,71 @@ static void finite_probe(const gchar *template) {
   }
   Feed unused = {0};
   g_mutex_init(&stats.lock);
-  /* Use an integral 40ms frame period in the exact-count CPU EOS fixture:
-   * 30/1 rounds fractional nanoseconds at the final segment boundary on
-   * GStreamer 1.28. Native acceptance remains at 30 FPS, and the live matrix
-   * still tests 30/60/120 FPS with the actual production source. */
-  const guint fps = native_caps ? 30 : 25;
-  GstElement *p = producer("own", fps, FALSE, &unused);
+  /* Drive a live appsrc with precisely timestamped synthetic frames, rather
+   * than relying on videotestsrc clock timing. Keep the native diagnostic's
+   * real producer and timestamps unchanged. */
+  GstElement *p = native_caps ? producer("own", 30, FALSE, &unused)
+                              : parse("appsrc name=generator is-live=true format=time block=true "
+                                      "caps=video/x-raw,format=NV12,width=64,height=64,framerate=30/1 ! "
+                                      "interpipesink name=own_video sync=true async=false max-buffers=1");
   GstElement *generator = gst_bin_get_by_name(GST_BIN(p), "generator");
   GstElement *inter = gst_bin_get_by_name(GST_BIN(p), "own_video");
-  g_object_set(generator, "num-buffers", probe_frames, NULL);
+  if (native_caps)
+    g_object_set(generator, "num-buffers", probe_frames, NULL);
   /* Like the SDR10 startup probe, a finite interpipe producer must forward EOS
-   * so videorate flushes its last held frame, rather than leaving 11 of 12. */
+   * so videorate can flush any held frame and downstream encoders can drain. */
   g_object_set(inter, "forward-eos", TRUE, NULL);
-  GstElement *c = consumer(template, "own", fps, FALSE, &stats);
+  GstElement *c = consumer(template, "own", 30, FALSE, &stats);
+  FiniteInput input = {0};
   if (!native_caps) {
-    /* This exact-count CPU fixture tests EOS flushing, not wall-clock rebasing.
-     * restart-ts uses buffer arrival time and can legitimately duplicate frames
-     * during software encoder startup. Keep deterministic 0-based source PTS;
-     * the live switching matrix above still exercises the unmodified template. */
-    g_object_set(generator, "is-live", FALSE, NULL);
+    /* Preserve exact 0-based timestamps in the finite CPU fixture. The
+     * live switching matrix still exercises the unmodified template. */
     GstElement *src = gst_bin_get_by_name(GST_BIN(c), "interpipesrc_own_video");
     g_assert(src);
     gst_util_set_object_arg(G_OBJECT(src), "stream-sync", "passthrough-ts");
-    g_object_set(src, "format", GST_FORMAT_TIME, NULL);
+    /* Appsrc already emits its own TIME segment; forwarding a second initial
+     * segment after the first frame would close the bounded clip early.
+     * EOS is forwarded separately (accept-eos-event stays enabled). */
+    g_object_set(src,
+                 "format",
+                 GST_FORMAT_TIME,
+                 "accept-events",
+                 FALSE,
+                 "max-buffers",
+                 (guint64)probe_frames + 1,
+                 NULL);
+    /* A finite lossless fixture must not discard a sample if CPU scheduling
+     * stalls the test encoder briefly. The real live queue stays in the matrix. */
+    gst_util_set_object_arg(G_OBJECT(src), "leaky-type", "none");
+    GstPad *pad = gst_element_get_static_pad(src, "src");
+    gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, finite_input, &input, NULL);
+    gst_object_unref(pad);
     gst_object_unref(src);
   }
-  if (gst_element_set_state(c, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE ||
-      gst_element_set_state(p, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE)
-    fail("start-state", "finite PLAYING failed");
+  if (gst_element_set_state(c, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE)
+    fail("start-state", "finite consumer PLAYING failed");
+  if (!native_caps && !g_atomic_int_get(&failed)) {
+    GstState state = GST_STATE_VOID_PENDING;
+    if (gst_element_get_state(c, &state, NULL, GST_SECOND) == GST_STATE_CHANGE_FAILURE || state != GST_STATE_PLAYING)
+      fail("start-state", "finite CPU consumer did not reach PLAYING");
+  }
+  if (!g_atomic_int_get(&failed) && gst_element_set_state(p, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE)
+    fail("start-state", "finite producer PLAYING failed");
+  if (!native_caps && !g_atomic_int_get(&failed)) {
+    for (guint i = 0; i < probe_frames; ++i) {
+      GstBuffer *buffer = gst_buffer_new_allocate(NULL, 64 * 64 * 3 / 2, NULL);
+      gst_buffer_memset(buffer, 0, 16, 64 * 64);
+      gst_buffer_memset(buffer, 64 * 64, 128, 64 * 64 / 2);
+      GST_BUFFER_PTS(buffer) = gst_util_uint64_scale(i, GST_SECOND, 30);
+      GST_BUFFER_DURATION(buffer) = gst_util_uint64_scale(i + 1, GST_SECOND, 30) - GST_BUFFER_PTS(buffer);
+      if (gst_app_src_push_buffer(GST_APP_SRC(generator), buffer) != GST_FLOW_OK) {
+        fail("finite-input", "appsrc rejected buffer %u", i);
+        break;
+      }
+    }
+    if (!g_atomic_int_get(&failed) && gst_app_src_end_of_stream(GST_APP_SRC(generator)) != GST_FLOW_OK)
+      fail("finite-input", "appsrc rejected EOS");
+  }
   GstBus *bus = gst_element_get_bus(c);
   GstMessage *eos = NULL;
   gint64 start = g_get_monotonic_time();
@@ -536,7 +622,19 @@ static void finite_probe(const gchar *template) {
    * duplicate/drop a few frames. Still require sustained output beyond the pool. */
   gboolean count_valid = native_caps ? stats.count >= probe_frames * .95 && stats.count <= probe_frames * 1.05
                                      : stats.count == probe_frames;
-  gboolean valid = eos && GST_MESSAGE_TYPE(eos) == GST_MESSAGE_EOS && count_valid;
+  if (!native_caps) {
+    gboolean input_valid = input.count == probe_frames && input.segments == 1 && !input.invalid;
+    g_print("%s finite input frames=%u expected=%u preroll=%u segments=%u valid-timestamps=%d\n",
+            input_valid ? "PASS" : "FAIL",
+            input.count,
+            probe_frames,
+            input.preroll,
+            input.segments,
+            !input.invalid);
+    if (!input_valid)
+      fail("finite-input", "incorrect frame count, timestamp sequence or segment count");
+  }
+  gboolean valid = !g_atomic_int_get(&failed) && eos && GST_MESSAGE_TYPE(eos) == GST_MESSAGE_EOS && count_valid;
   g_print("%s finite probe frames=%u expected=%u\n", valid ? "PASS" : "FAIL", stats.count, probe_frames);
   if (!valid)
     fail("finite-output", "frames=%u expected=%u", stats.count, probe_frames);
