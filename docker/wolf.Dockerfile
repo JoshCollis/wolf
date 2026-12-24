@@ -83,6 +83,12 @@ RUN --mount=type=cache,id=${CCACHE_ID},target=/cache/ccache \
 ########################################################
 FROM $BASE_IMAGE AS runner
 
+# Preserve the legacy Intel VA driver even when the published GStreamer base
+# predates the corresponding gpu-drivers recipe. Use the existing RPM Fusion
+# repository and avoid pulling in unrelated Mesa weak dependencies.
+RUN dnf install -y --setopt=install_weak_deps=False --exclude=mesa-vulkan-drivers \
+    libva-intel-driver && dnf clean all
+
 # Wolf runtime dependencies
 RUN dnf install -y \
     ca-certificates \

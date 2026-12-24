@@ -115,7 +115,7 @@ TEST_CASE("v7 migration keeps downstream cadence and client profiles", "[LocalSt
   REQUIRE(config.paired_clients->load().get()[0]->client_cert == "A VERY VALID CERTIFICATE");
   auto profile = state::get_moonlight_profile(config);
   REQUIRE(profile);
-  auto apps = profile.value()->apps->load();
+  immer::vector<immer::box<events::App>> apps = profile.value()->apps->load();
   REQUIRE_THAT(apps, Catch::Matchers::SizeIs(2));
   REQUIRE(apps.at(0)->base.title == "Firefox");
   REQUIRE(apps.at(0)->h264_gst_pipeline.find("videorate ! capsfilter caps=video/x-raw(ANY),framerate={fps}/1") !=
