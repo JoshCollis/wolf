@@ -81,6 +81,29 @@ jobs:
             sha256sum -c /usr/share/wolf-build/SHA256SUMS
           docker run --rm --entrypoint "" "$TEST_IMAGE" gst-inspect-1.0 dmabufisolate
 
+      - name: Run cadence regressions against the exact candidate GStreamer
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The upstream GStreamer builder/runtime base retains its compiler
+          # and development headers. Build the CPU-only harness inside a
+          # throwaway container, not in the published image or against Ubuntu's
+          # different GStreamer version. No GPU or host devices are exposed.
+          docker run --rm --network none --entrypoint bash \
+            -v "$PWD/tests/gstreamer:/tests:ro" \
+            -v "$PWD/src/moonlight-server/state/default/config.v8.toml:/config.v8.toml:ro" \
+            "$TEST_IMAGE" -ec '
+              cd /tmp
+              export PKG_CONFIG_PATH=/usr/local/lib64/pkgconfig:/usr/local/lib/pkgconfig
+              pkg-config --modversion gstreamer-1.0
+              gcc -Wall -Wextra -Werror -o /tmp/interpipe-cadence \
+                /tests/interpipe-cadence.c \
+                $(pkg-config --cflags --libs gstreamer-1.0 gstreamer-app-1.0 gstreamer-video-1.0 gstreamer-allocators-1.0)
+              config=/config.v8.toml
+              timeout 95 /tmp/interpipe-cadence "$config"
+              python3 /tests/test-safety.py /tmp/interpipe-cadence "$config"
+            '
+
       - name: Record tested image provenance
         shell: bash
         run: |

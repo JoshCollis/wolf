@@ -23,7 +23,8 @@ color accuracy, or Moonlight playback.
 
 A finite 12-frame probe also checks EOS forwarding, required to flush the last
 frame held by videorate in the offline Main10 check. This exact-count CPU fixture
-uses deterministic source timestamps (non-live source and passthrough-ts); live
+uses deterministic source timestamps (25 FPS, an exact 40ms period, non-live source
+and passthrough-ts); live
 restart-ts arrival jitter can legitimately duplicate frames during encoder
 startup. The live switching matrix still uses the actual unmodified template.
 
@@ -72,5 +73,6 @@ not evidence of a runtime lifecycle repair.
 `cadence-safety` injects CPU-only bus/zero-output/context-loss/blocked-cleanup
 failures and asserts first-failure classification, no later switch/case, and
 bounded exit. It also checks selectable finite same-process repetition.
-Failure injections are forbidden with native inputs. Passing these tests is not
+Context-loss is injected after both CPU streams produce output; the bus-error
+case still covers immediate startup abort. Failure injections are forbidden with native inputs. Passing these tests is not
 native acceptance, a HEVC fix, or deployment readiness.

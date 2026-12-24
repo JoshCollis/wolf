@@ -380,8 +380,32 @@ static void run_case(const gchar *template, guint own_fps, guint lobby_fps, gboo
     gst_element_post_message(c, gst_message_new_error(GST_OBJECT(c), error, "CPU-only injection"));
     g_error_free(error);
   }
-  if (g_strcmp0(injection, "context-loss") == 0)
-    observe_diagnostic("injected ERROR_DEVICE_LOST");
+  if (g_strcmp0(injection, "context-loss") == 0) {
+    /* A device-loss diagnostic describes a running encoder, not concurrent
+     * initial caps negotiation. Wait for both synthetic streams to produce
+     * output, then inject before any measurement, routing change or next case.
+     * The separate injected bus-error case still covers immediate startup abort. */
+    const gint64 deadline = g_get_monotonic_time() + G_USEC_PER_SEC;
+    gboolean ready = FALSE;
+    while (wait_checked(pipelines, G_N_ELEMENTS(pipelines), 10000)) {
+      g_mutex_lock(&joining.lock);
+      guint joining_count = joining.count;
+      g_mutex_unlock(&joining.lock);
+      g_mutex_lock(&resident.lock);
+      guint resident_count = resident.count;
+      g_mutex_unlock(&resident.lock);
+      if (joining_count && resident_count) {
+        ready = TRUE;
+        break;
+      }
+      if (g_get_monotonic_time() >= deadline)
+        break;
+    }
+    if (ready)
+      observe_diagnostic("injected ERROR_DEVICE_LOST");
+    else
+      fail("zero-output", "context-loss fixture did not establish both streams");
+  }
   if (g_strcmp0(injection, "cleanup-timeout") == 0)
     fail("injected-cleanup", "CPU-only cleanup watchdog test");
   if (dma)
@@ -458,14 +482,19 @@ static void finite_probe(const gchar *template) {
   }
   Feed unused = {0};
   g_mutex_init(&stats.lock);
-  GstElement *p = producer("own", 30, FALSE, &unused);
+  /* Use an integral 40ms frame period in the exact-count CPU EOS fixture:
+   * 30/1 rounds fractional nanoseconds at the final segment boundary on
+   * GStreamer 1.28. Native acceptance remains at 30 FPS, and the live matrix
+   * still tests 30/60/120 FPS with the actual production source. */
+  const guint fps = native_caps ? 30 : 25;
+  GstElement *p = producer("own", fps, FALSE, &unused);
   GstElement *generator = gst_bin_get_by_name(GST_BIN(p), "generator");
   GstElement *inter = gst_bin_get_by_name(GST_BIN(p), "own_video");
   g_object_set(generator, "num-buffers", probe_frames, NULL);
   /* Like the SDR10 startup probe, a finite interpipe producer must forward EOS
    * so videorate flushes its last held frame, rather than leaving 11 of 12. */
   g_object_set(inter, "forward-eos", TRUE, NULL);
-  GstElement *c = consumer(template, "own", 30, FALSE, &stats);
+  GstElement *c = consumer(template, "own", fps, FALSE, &stats);
   if (!native_caps) {
     /* This exact-count CPU fixture tests EOS flushing, not wall-clock rebasing.
      * restart-ts uses buffer arrival time and can legitimately duplicate frames
