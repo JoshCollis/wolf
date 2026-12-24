@@ -38,6 +38,10 @@ gst-inspect-1.0 waylanddisplaysrc >/dev/null 2>&1 || fail "waylanddisplaysrc ele
 echo "==> 5. Software encoder present"
 gst-inspect-1.0 x264enc >/dev/null 2>&1 || fail "x264enc element not found"
 gst-inspect-1.0 waylanddisplaysrc | grep 'vulkan' >/dev/null || fail "Vulkan compositor capability not exposed"
+# Verify the candidate loads the patched interpipe from the intended path,
+# not another copy inherited from the base image.
+interpipe=$(gst-inspect-1.0 interpipesrc | awk '$1 == "Filename" {print $2}')
+[ "$interpipe" = /usr/local/lib64/gstreamer-1.0/libgstinterpipe.so ] || fail "unexpected interpipe plugin: $interpipe"
 
 echo "==> 6. HW encoder plugin files present (elements need a GPU to register)"
 GST_PLUGINS_DIR=/usr/local/lib64/gstreamer-1.0

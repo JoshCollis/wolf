@@ -31,7 +31,11 @@ class SafetyTests(unittest.TestCase):
         self.assertLess(elapsed, 4, result.stdout)
 
     def test_bus_error_stops_before_measurement_switch_or_next_case(self):
-        self.assert_stopped("error", "bus-error")
+        # Listener removal can race with the producer's first get_caps call.
+        # Repeat immediate aborts to cover the real interpipe caps lifetime bug,
+        # rather than making startup abort artificially wait for negotiation.
+        for _ in range(40):
+            self.assert_stopped("error", "bus-error")
 
     def test_zero_output_stops_before_switch_or_next_case(self):
         self.assert_stopped("zero", "zero-output")

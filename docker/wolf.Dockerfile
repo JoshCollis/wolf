@@ -4,6 +4,7 @@ FROM $BASE_IMAGE AS wolf-build-env
 
 # Override together with BASE_IMAGE for the optional SDR Main10 build.
 ARG GST_WAYLAND_COMMIT=bad0b4d
+ARG GST_INTERPIPE_REV=0c454917cb3cf4f2b2f2729f5f72a4dee072c7c9
 ARG BUILD_JOBS=4
 ARG CCACHE_ID=wolf
 ENV CARGO_BUILD_JOBS=$BUILD_JOBS
@@ -15,6 +16,7 @@ RUN dnf install -y --exclude=mesa-vulkan-drivers \
     curl \
     ca-certificates \
     ninja-build \
+    meson \
     make \
     cmake \
     pkg-config \
@@ -37,6 +39,27 @@ RUN dnf install -y --exclude=mesa-vulkan-drivers \
     glib2-devel mesa-libEGL-devel mesa-libGLES-devel libglvnd-devel \
     vulkan-headers \
     && dnf clean all
+
+# The official GStreamer base contains an interpipe revision with a caps
+# lifetime race during listener removal. Rebuild only that pinned plugin with
+# the reviewed downstream patch against the base's exact GStreamer libraries.
+COPY docker/patches/gst-interpipe-caps-lock.patch /tmp/wolf-interpipe-caps-lock.patch
+RUN <<_GST_INTERPIPE
+    #!/bin/bash
+    set -euo pipefail
+    export PKG_CONFIG_PATH=/usr/local/lib64/pkgconfig:/usr/local/lib/pkgconfig
+    cd /tmp
+    git init wolf-gst-interpipe
+    cd wolf-gst-interpipe
+    git fetch --depth 1 https://github.com/games-on-whales/gst-interpipe.git "$GST_INTERPIPE_REV"
+    git checkout FETCH_HEAD
+    test "$(git rev-parse HEAD)" = "$GST_INTERPIPE_REV"
+    git apply --check /tmp/wolf-interpipe-caps-lock.patch
+    git apply /tmp/wolf-interpipe-caps-lock.patch
+    meson setup build --buildtype=release -Denable-gtk-doc=false --prefix=/usr/local --libdir=lib64
+    meson compile -C build -j "$BUILD_JOBS"
+    cp build/gst/interpipe/libgstinterpipe.so /tmp/wolf-libgstinterpipe.so
+_GST_INTERPIPE
 
 ## Install Rust in order to build our custom compositor
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
@@ -132,6 +155,7 @@ COPY docker/supervisord.conf /etc/supervisord.conf
 ENV GST_PLUGIN_PATH=/usr/local/lib64/gstreamer-1.0:/usr/local/lib/x86_64-linux-gnu/gstreamer-1.0
 # Copying out our custom compositor from the build stage
 COPY --from=wolf-builder /usr/local/lib/x86_64-linux-gnu/gstreamer-1.0/* /usr/local/lib/x86_64-linux-gnu/gstreamer-1.0/
+COPY --from=wolf-build-env /tmp/wolf-libgstinterpipe.so /usr/local/lib64/gstreamer-1.0/libgstinterpipe.so
 # Rebuild the loader cache now that the compositor libs are in place
 RUN ldconfig
 
@@ -153,7 +177,8 @@ COPY --from=wolf-builder /cache/cmake-build/src/gst-dmabuf-isolate/libgstdmabufi
 COPY src/gst-dmabuf-isolate/ /usr/share/wolf-build/dmabufisolate/
 COPY scripts/sdr10-validate.py /usr/share/wolf-build/sdr10-validate.py
 RUN sha256sum /wolf/wolf /wolf/fake-udev \
-    /usr/local/lib64/gstreamer-1.0/libgstdmabufisolate.so > /usr/share/wolf-build/SHA256SUMS
+    /usr/local/lib64/gstreamer-1.0/libgstdmabufisolate.so \
+    /usr/local/lib64/gstreamer-1.0/libgstinterpipe.so > /usr/share/wolf-build/SHA256SUMS
 
 ENV GST_GL_API=gles2 \
     GST_GL_PLATFORM=egl \

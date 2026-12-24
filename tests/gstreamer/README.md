@@ -80,5 +80,7 @@ not evidence of a runtime lifecycle repair.
 failures and asserts first-failure classification, no later switch/case, and
 bounded exit. It also checks selectable finite same-process repetition.
 Context-loss is injected after both CPU streams produce output; the bus-error
-case still covers immediate startup abort. Failure injections are forbidden with native inputs. Passing these tests is not
-native acceptance, a HEVC fix, or deployment readiness.
+case repeats immediate startup abort 40 times, exercising the interpipe caps
+lifetime fix under concurrent listener removal. Failure injections are forbidden
+with native inputs. Passing these tests is not native acceptance, a HEVC fix, or
+deployment readiness.

@@ -194,6 +194,9 @@ jobs:
           cd gst-interpipe
           git fetch --depth 1 https://github.com/games-on-whales/gst-interpipe.git ${{ env.GST_INTERPIPE_REV }}
           git checkout FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GST_INTERPIPE_REV"
+          git apply --check "$GITHUB_WORKSPACE/docker/patches/gst-interpipe-caps-lock.patch"
+          git apply "$GITHUB_WORKSPACE/docker/patches/gst-interpipe-caps-lock.patch"
           mkdir build
           meson build -Denable-gtk-doc=false --prefix ${{runner.workspace}}/libgstwaylanddisplay
           meson install -C build

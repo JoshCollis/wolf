@@ -15,6 +15,7 @@ ENV GSTREAMER_VERSION=$GSTREAMER_VERSION
 
 ENV SOURCE_PATH=/sources/
 WORKDIR $SOURCE_PATH
+COPY patches/gst-interpipe-caps-lock.patch /tmp/wolf-interpipe-caps-lock.patch
 
 RUN <<_GSTREAMER_INSTALL
     #!/bin/bash
@@ -132,6 +133,9 @@ RUN <<_GSTREAMER_INSTALL
     cd $SOURCE_PATH/gst-interpipe
     git fetch --depth 1 https://github.com/games-on-whales/gst-interpipe.git $GST_INTERPIPE_REV
     git checkout FETCH_HEAD
+    test "$(git rev-parse HEAD)" = "$GST_INTERPIPE_REV"
+    git apply --check /tmp/wolf-interpipe-caps-lock.patch
+    git apply /tmp/wolf-interpipe-caps-lock.patch
     mkdir build
     meson build -Denable-gtk-doc=false
     meson install -C build
